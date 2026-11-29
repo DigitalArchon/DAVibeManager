@@ -146,6 +146,7 @@ class AppManager:
         # (container, tree) -> the source being made there (carry): one at a time. A turn stopped while its source
         # was made lets it finish by itself (Engine.stop_turn); the next one for that tree waits for it
         self._trees: dict[tuple[str, str], asyncio.Lock] = {}
+        self._build_tasks: dict[str, asyncio.Task] = {}   # app id -> the task building it (or waiting to): Stop
 
     # ---------------------------------------------------------------- views
 
@@ -988,7 +989,7 @@ class AppManager:
                 self.e.log("scheduled_build", app=a["id"], to=a["update"]["latest"])
                 # its place in the queue, until its build starts (rebuild's own takes it over)
                 self.building[a["id"]] = {"step": "waiting", "started": now, "tag": a["update"]["latest"], "queued": True}
-                self.e._spawn(self._scheduled(a["id"]))
+                self._build_tasks[a["id"]] = self.e._spawn(self._scheduled(a["id"]))
         self.changed()
 
     async def _scheduled(self, app_id: str) -> None:
@@ -999,6 +1000,7 @@ class AppManager:
         finally:
             if (self.building.get(app_id) or {}).get("queued"):
                 self.building.pop(app_id, None)
+                self._build_tasks.pop(app_id, None)
                 self.changed()
 
     async def watch(self) -> None:
@@ -1038,12 +1040,21 @@ class AppManager:
                 await self.ask_assistant(app_id, None, tag)
             return ""
         self.building[app_id] = {"step": "waiting", "started": time.time(), "tag": tag}
+        task = self._build_tasks[app_id] = asyncio.current_task()
         self.changed()
         try:
             async with self._build_lock:
                 did = await self._port(a, tag)
+        except asyncio.CancelledError:
+            # stopped (stop_build), or the app quitting: its clean container is removed as it ends (Engine.clean_box)
+            if self._build_tasks.get(app_id) is task:
+                self._build_tasks.pop(app_id, None)
+                self.building.pop(app_id, None)
+                self.changed()
+            raise
         except PortFailed as f:
             self.building.pop(app_id, None)
+            self._build_tasks.pop(app_id, None)
             a = self.app(app_id)
             if f.step == "merged":
                 apps.save({**a, "update": {**a["update"], "port": {"status": "merged", "changes": f.changes, "tag": tag,
@@ -1070,6 +1081,7 @@ class AppManager:
             return ""
         except Exception as e:  # noqa: BLE001 - any other end of the build is the user's to see, never silent
             self.building.pop(app_id, None)
+            self._build_tasks.pop(app_id, None)
             why = str(e).strip() or type(e).__name__
             a = self.app(app_id)
             apps.save({**a, "update": {**a.get("update", {}), "port": {"status": "failed", "step": "error", "log": why[-6000:],
@@ -1081,12 +1093,32 @@ class AppManager:
                 self.e.emit("toast", level="error", text=f"{a['name']} wasn't built: {why[:500]}")
             return ""
         self.building.pop(app_id, None)
+        self._build_tasks.pop(app_id, None)
         a = self.app(app_id)
         _, meta = self.e._delivery(did)
         same = " The change is identical to the one you have." if meta.get("identical_to") else ""
         self.e.notify(f"{a['name']} {tag} is ready", f"Built with your changes.{same} Open My apps to install it.")
         self.changed()
         return did
+
+    def stop_build(self, app_id: str) -> None:
+        """The user's Stop on a rebuild, or on one waiting for its turn: ended at once, its clean container removed
+        as it ends (Engine.clean_box) and what it ran there with it, its mirror fetch ended in the sandbox
+        (podman.Ender); the next app's build goes on. The release isn't built by itself again (what's next is the
+        user's: its card offers it). Until Nov 2026 a rebuild had no Stop at all, and could take three hours, with
+        half an hour each to fetch and carry the changes over before it, the other apps' builds waiting behind it."""
+        task = self._build_tasks.get(app_id)
+        if app_id not in self.building or task is None or task.done():
+            raise UserError("It isn't being built.")
+        tag = self.building[app_id].get("tag", "")
+        self._build_tasks.pop(app_id, None)
+        self.building.pop(app_id, None)
+        task.cancel()
+        a = self.app(app_id)
+        apps.save({**a, "update": {**a.get("update", {}), "port": {"status": "stopped", "tag": tag, "changes": {},
+                                                                    "at": time.time()}}})
+        self.e.log("build_stopped", app=app_id, to=tag)
+        self.changed()
 
     async def _port(self, a: dict, tag: str) -> str:
         """The app alone: its changes carried over to `tag` change by change (scripts.CARRY), built with

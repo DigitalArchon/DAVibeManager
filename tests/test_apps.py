@@ -1255,3 +1255,53 @@ async def test_an_appimage_exported_to_a_downloads_that_stops_answering_is_let_g
         gate.set()
     await asyncio.sleep(0.5)
     assert list(downloads.iterdir()) == []                  # never put in place, nothing left behind
+
+
+async def test_a_rebuild_can_be_stopped_and_its_clean_container_goes_with_it(gthumb, monkeypatch):
+    """A rebuild had no Stop: scheduled, automatic or asked for, it could take three hours of building, with half an
+    hour each to fetch the release and carry the changes over before it, and the other apps' builds waited behind it.
+    Stopped, it ends at once, its clean container is removed, and it isn't built by itself again."""
+    from helpers import wait_for
+    engine, sb, fake, told = gthumb
+    engine.cfg.settings.changelog_summary = "manual"
+    await engine.app_manager.check("gthumb")
+    m = engine.app_manager
+    gate, removed = asyncio.Event(), []
+
+    async def build(box, head, script, packages, work, step=None, timeout=0):
+        step("build")
+        await gate.wait()                               # three hours of it
+    monkeypatch.setattr(engine, "box_build", build)
+    from davibemanager import engine as engine_mod
+
+    async def remove_check(sandbox):
+        removed.append(sandbox)
+    monkeypatch.setattr(engine_mod.podman, "remove_check", remove_check)
+    task = engine._spawn(m.rebuild("gthumb", by_user=False))
+    await wait_for(lambda: (m.building.get("gthumb") or {}).get("step") == "build", "building")
+    m.stop_build("gthumb")
+    assert "gthumb" not in m.building                   # at once
+    await asyncio.sleep(0.05)
+    assert task.done() and task.cancelled() and removed     # its clean container removed as it ended
+    assert not m._build_lock.locked()                   # the next app's build can go
+    a = apps.load("gthumb")
+    assert a["update"]["port"]["status"] == "stopped" and m.waiting(a) == ""      # not built by itself again
+    with pytest.raises(appmanager.UserError, match="isn't being built"):
+        m.stop_build("gthumb")
+
+
+async def test_a_rebuild_waiting_for_its_turn_can_be_stopped(gthumb, monkeypatch):
+    from helpers import wait_for
+    engine, sb, fake, told = gthumb
+    engine.cfg.settings.changelog_summary = "manual"
+    await engine.app_manager.check("gthumb")
+    m = engine.app_manager
+    await m._build_lock.acquire()                       # another app's build, under way
+    try:
+        task = engine._spawn(m.rebuild("gthumb", by_user=True))
+        await wait_for(lambda: "gthumb" in m.building, "queued")
+        m.stop_build("gthumb")
+        await asyncio.sleep(0.05)
+        assert task.cancelled() and "gthumb" not in m.building and m._build_lock.locked()
+    finally:
+        m._build_lock.release()

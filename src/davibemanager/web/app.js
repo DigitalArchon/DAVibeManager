@@ -1309,12 +1309,15 @@ function releaseEl(a) {
   if (a.building) {
     return h("div", { class: "update" }, h("div", { class: "row" }, h("span", { class: "spinner" }),
       h("b", {}, `Building ${a.building.tag} with your changes`), ` (${STEP_LABEL[a.building.step] || a.building.step})…`),
-      h("div", { class: "small muted" }, "Building uses a lot of your computer's power, so it may be slower until it's done. You can keep using it."));
+      h("div", { class: "small muted" }, "Building uses a lot of your computer's power, so it may be slower until it's done. You can keep using it."),
+      h("div", { class: "actions" }, h("button", { class: "small ghost", onclick: () => guarded(() => appAct(a, "stop-build")) }, "Stop")));
   }
   if (S.checking?.has(a.id)) return h("div", { class: "small muted row" }, h("span", { class: "spinner" }), "Looking for a new version…");
   if (u.port?.status === "merged" && u.status === "available") {
     return h("div", { class: "small" }, `🎉 ${a.name} ${u.latest} has your change${(a.changes || []).length > 1 ? "s" : ""} itself: the project made ${(a.changes || []).length > 1 ? "them" : "it"} part of it. Its own version does what yours does.`);
   }
+  // its build stopped by the user: not built by itself again; the card offers it
+  const stopped = u.port?.status === "stopped" && u.port.tag === u.latest ? h("div", { class: "small muted" }, "You stopped its build. Build it whenever you like.") : null;
   // a look that failed (offline): said, beside what was known before it
   const lastLook = u.error && u.status !== "error" ? h("div", { class: "small muted" }, `Couldn't look for a newer version ${fmtDay(u.checked)}: ${u.error}`) : null;
   if (u.status === "available" && a.skip !== u.latest) {
@@ -1330,6 +1333,7 @@ function releaseEl(a) {
       !sum.security && security ? h("div", { class: "small" }, h("b", {}, "Mentions security: "), u.security_lines.slice(0, 3).join(" · ")) : null,
       !port && a.schedule?.waiting === "scheduled" ? h("div", { class: "small" }, `Your version is built at ${fmtHour(S.state.config.settings.build_time)}, when your computer is quiet. Or build it now.`) : null,
       !port && a.schedule?.waiting === "battery" ? h("div", { class: "small" }, "Waiting to build: your computer is on its battery. It's built at the quiet time once it's plugged in (or now, if you like).") : null,
+      stopped,
       port ? h("div", { class: "warnbox" }, failedChanges(a, port).length
         ? `${failedChanges(a, port).map((t) => `“${t}”`).join(" and ")} didn't fit the new version as ${failedChanges(a, port).length > 1 ? "they are" : "it is"}. The assistant can make ${failedChanges(a, port).length > 1 ? "them" : "it"} fit; the rest of your changes carried over by themselves.`
         : `${port.step === "error" ? "The build stopped with an error." : `Your changes didn't carry over by themselves (${STEP_LABEL[port.step] || port.step} failed).`} The assistant can finish it.`) : null,

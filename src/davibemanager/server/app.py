@@ -507,6 +507,8 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
             m.set_schedule(app_id, check_every=body.get("check_every"), build_when=body.get("build_when"))
         elif action == "rebuild":
             e._spawn(m.rebuild(app_id, by_user=True))
+        elif action == "stop-build":
+            m.stop_build(app_id)
         elif action == "build":
             # an app imported, or changes added from a shared app: built on the app's own release
             e._spawn(m.rebuild(app_id, by_user=True, tag=m.app(app_id).get("base_ref", "")))
