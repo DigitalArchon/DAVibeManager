@@ -628,22 +628,69 @@ async def test_a_turn_is_under_way_from_its_start_while_the_app_prepares_the_sou
     assert [p["t"] for p in engine.conv.chat[-1]["parts"]] == ["user", "text"]  # where the user wrote it
 
 
-async def test_stopping_a_turn_while_it_is_prepared_ends_it_before_the_assistant_is_asked(builder_env, monkeypatch):
+async def test_stopping_a_turn_while_it_is_prepared_ends_it_at_once_and_lets_the_preparation_finish(builder_env, monkeypatch):
+    """Until Nov 2026 Stop only marked the turn: it stayed busy until the source was prepared (the sandbox's start and
+    its image's build, up to an hour; the official source fetched, the changes carried: half an hour each), and New
+    chat, Open chat and Reset were refused all that time. The turn ends at once now; the preparation isn't cut short
+    (that would leave the app's source half made) but finishes by itself, and nothing of it is used."""
     engine, _, _, clients = builder_env
-    gate = asyncio.Event()
+    gate, finished = asyncio.Event(), []
 
     async def app_note():
         await gate.wait()
+        finished.append(1)
         return "[The app's note about its app]"
     monkeypatch.setattr(engine, "_app_note", app_note)
     engine.send("Make it zoom")
+    await asyncio.sleep(0.05)
     engine.send("Actually, leave it")
+    chat = engine.conv.id
     engine.stop_turn()
-    assert engine.busy                          # until the preparation is done: cut short, it'd leave half a tree
+    assert not engine.busy and engine.conv.chat[-1]["kind"] == "assistant"
+    assert engine.conv.chat[-1]["error"] == "stopped"
+    await engine.new_chat("computer")           # nothing refused meanwhile
+    assert engine.conv.id != chat
     gate.set()
-    await wait_for(lambda: engine.conv.chat[-1]["kind"] == "assistant", "turn end")
-    assert engine.conv.chat[-1]["error"] == "stopped" and not engine.busy
+    await wait_for(lambda: finished, "the preparation, finished by itself")
+    await asyncio.sleep(0.1)
     assert not clients                          # nothing was asked of the assistant: it cost nothing
+    from davibemanager.conversation import Conversation
+    kept = Conversation.load(chat).chat
+    assert [e["kind"] for e in kept] == ["user", "assistant"] and kept[1]["error"] == "stopped"   # ended once
+    assert engine.conv.chat == []               # and nothing of it reached the chat open now
+
+
+async def test_a_source_is_made_one_preparation_at_a_time(builder_env, monkeypatch):
+    """A turn stopped while its source was made lets that finish by itself: the next turn's preparation of the same
+    tree waits for it rather than make it at the same time; another tree's doesn't."""
+    engine, _, _, _ = builder_env
+    m = engine.app_manager
+    order, gates = [], {}
+
+    async def running():
+        pass
+
+    async def carry(a, tree, onto, step, box):
+        order.append(("start", tree))
+        gates.setdefault(tree, asyncio.Event())
+        await gates[tree].wait()
+        order.append(("end", tree))
+        return {"head": "h", "results": {}, "log": ""}
+    monkeypatch.setattr(engine, "_sandbox_running", running)
+    monkeypatch.setattr(m, "_carry", carry)
+    a = {"id": "gthumb"}
+    first = asyncio.ensure_future(m.carry(a, "/work/apps/gthumb", "3.12.6"))
+    await asyncio.sleep(0.02)
+    second = asyncio.ensure_future(m.carry(a, "/work/apps/gthumb", "3.12.6"))
+    other = asyncio.ensure_future(m.carry(a, "/work/apps/other", "1.0"))
+    await asyncio.sleep(0.05)
+    assert order == [("start", "/work/apps/gthumb"), ("start", "/work/apps/other")]
+    gates["/work/apps/gthumb"].set()
+    await first
+    await asyncio.sleep(0.02)
+    gates["/work/apps/other"].set()
+    await asyncio.gather(second, other)
+    assert order.index(("end", "/work/apps/gthumb")) < order.index(("start", "/work/apps/gthumb"), 1)
 
 
 async def test_a_message_written_after_stop_while_the_turn_is_prepared_reaches_the_assistant(builder_env, monkeypatch):

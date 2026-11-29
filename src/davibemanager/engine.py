@@ -1203,10 +1203,10 @@ class Engine:
             works_on=", ".join(known) or "nowhere confirmed yet",
             shared="It came to the user from someone else, in a shared app file." if a.get("imported") else "")
 
-    async def _app_note(self) -> str:
-        """What the assistant is told, at the start of an app chat, about its app; for an app the
-        user has, its source is prepared first (AppManager.prepare)."""
-        c = self.conv
+    async def _app_note(self, conv: Conversation | None = None) -> str:
+        """What the assistant is told, at the start of an app chat (`conv`, else the one open), about its app; for an
+        app the user has, its source is prepared first (AppManager.prepare)."""
+        c = conv or self.conv
         a = apps_mod.load(c.app) if c.app else None
         if a is None:
             return prompts.NEW_APP_CHAT_NOTE.format(name=c.app_name or "?")
@@ -1323,7 +1323,8 @@ class Engine:
 
         The turn is busy from here on, its entry live, also while it's prepared and Claude Code connects
         (minutes, for a big app's source): nothing else starts meanwhile, a message written then reaches
-        the assistant straight after it has the turn, and Stop ends it before the assistant starts on it."""
+        the assistant straight after it has the turn, and Stop ends it before the assistant starts on it: at
+        once while it's prepared (stop_turn), the preparation left to finish by itself, nothing of it used."""
         sealed = self._sealed_check()
         if self._builder_stale and self.builder is not None and not self.builder.busy:
             old, self.builder = self.builder, None      # its Claude Code has the models before in its settings
@@ -1343,7 +1344,9 @@ class Engine:
         for e in self.conv.chat:
             e.pop("queued", None)
         entry = self._new_entry()
-        start = self._starting = {"entry": entry, "stop": False, "early": []}
+        # "preparing": until Claude Code is asked (stop_turn lets the turn go at once meanwhile); "ended": it was
+        start = self._starting = {"entry": entry, "stop": False, "early": [], "preparing": True, "ended": False}
+        conv = self.conv
 
         def started() -> None:
             if self._starting is start:
@@ -1356,17 +1359,28 @@ class Engine:
                 if prepare is not None or first or after_reset:
                     self._watch()               # what the app does in the sandbox meanwhile shows in the chat
                 await self._about_read()        # (off the loop: it runs programs)
+                if start["ended"]:
+                    return                      # stopped meanwhile: let go (stop_turn), and the chat may be another
                 if prepare is None:
                     content = self._with_about(content)
                 if prepare is not None:
-                    content = self._with_about(await prepare())
+                    content = await prepare()
+                    if start["ended"]:
+                        return
+                    content = self._with_about(content)
                 elif first:
-                    note_text = await (self._app_note() if self.conv.mode == "app" else self._diagnose_note())
+                    note_text = await (self._app_note() if conv.mode == "app" else self._diagnose_note())
                     content = f"{note_text}\n\n{content}"
                 elif after_reset:
-                    content = f"{await self._after_reset()}\n\n{content}"
-                    self.conv.after_reset = False
-                    self.conv.save()
+                    told = await self._after_reset()
+                    if start["ended"]:
+                        return                  # (the assistant wasn't told: the next turn tells it)
+                    content = f"{told}\n\n{content}"
+                    conv.after_reset = False
+                    conv.save()
+                if start["ended"]:
+                    return                      # what was prepared is there for the next turn; nothing more of it
+                start["preparing"] = False
                 if not start["stop"]:
                     self.log("sent_to_ai", content=content)
                     if self._unplaced:          # attached while the sandbox wasn't running
@@ -1376,6 +1390,10 @@ class Engine:
                     sent = True
             except Exception as e:  # noqa: BLE001 - shown in the chat
                 started()
+                if start["ended"]:
+                    # the turn was let go at Stop: what the preparation ran into is for the log alone
+                    app_log("stopped_preparation_failed", error=str(e))
+                    return
                 if builder.entry is entry:
                     builder.entry = None
                 entry["error"] = str(e)
@@ -1452,12 +1470,21 @@ class Engine:
         self._start_turn(content)
 
     def stop_turn(self) -> None:
-        if self._starting is not None:
-            # the assistant hasn't the turn yet: it ends once what's being prepared is done (a
-            # preparation cut short would leave the app's source half made)
-            self._starting["stop"] = True
-            self._starting["early"].clear()     # what was written before Stop is stopped with it; what comes after isn't
+        start = self._starting
+        if start is not None:
+            start["stop"] = True
+            start["early"].clear()              # what was written before Stop is stopped with it; what comes after isn't
             self.log("stopped_while_starting")
+            if start.get("preparing"):
+                # the assistant hasn't been asked yet: the turn ends now. What is being prepared (the sandbox's start,
+                # the app's source made: minutes, up to an hour for a first image build) is left to finish by itself,
+                # never cut short (that would leave the source half made), and nothing of it is used; a preparation
+                # of the same source after it waits for it (AppManager.carry). Until Nov 2026 the turn stayed busy
+                # until it was done: New chat, Open chat and Reset were refused all that time.
+                start["ended"] = True
+                self._starting = None
+                start["entry"]["error"] = "stopped"     # before the assistant had it: nothing was asked of it
+                self._turn_end(start["entry"])
             return
         if self.busy:
             for key, fut in list(self._waiters.items()):
@@ -2326,11 +2353,12 @@ class Engine:
     async def _after_reset(self) -> str:
         """The first turn of a chat after the sandbox was reset: its session back in place, the files the
         user attached in it put back, the app's source prepared again (an app chat); what the assistant is told."""
+        conv = self.conv                    # (its own: the turn may be let go, another chat opened, meanwhile)
         await self.backups.place_sessions()
         files = []
-        for e in self.conv.chat:
+        for e in conv.chat:
             for f in e.get("files") or []:
-                local = self.conv.dir / "attachments" / f"{f['id']}-{f['name']}"
+                local = conv.dir / "attachments" / f"{f['id']}-{f['name']}"
                 if local.is_file() and not local.is_symlink():
                     files.append({**f, "local": str(local)})
         try:
@@ -2338,8 +2366,8 @@ class Engine:
         except UserError as e:
             self.log("reattach_failed", error=str(e))
         note = prompts.AFTER_RESET_NOTE
-        if self.conv.mode == "app" and self.conv.app:
-            note += "\n\n" + await self._app_note()          # its source, prepared again where it was
+        if conv.mode == "app" and conv.app:
+            note += "\n\n" + await self._app_note(conv)      # its source, prepared again where it was
         return note
 
     def _builder_upstream(self) -> Upstream:

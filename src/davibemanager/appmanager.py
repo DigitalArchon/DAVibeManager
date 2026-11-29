@@ -143,6 +143,9 @@ class AppManager:
         self._battery = False                     # on battery at the last tick
         self._build_lock = asyncio.Lock()
         self.building: dict[str, dict] = {}       # app id -> the rebuild in progress (step, started)
+        # (container, tree) -> the source being made there (carry): one at a time. A turn stopped while its source
+        # was made lets it finish by itself (Engine.stop_turn); the next one for that tree waits for it
+        self._trees: dict[tuple[str, str], asyncio.Lock] = {}
 
     # ---------------------------------------------------------------- views
 
@@ -333,6 +336,11 @@ class AppManager:
         In the sandbox, for the assistant to work on; or, in the app's own update, in its clean
         container `box`, from the changes as this app keeps them (not the sandbox's copies of them)."""
         await self.e._sandbox_running()
+        lock = self._trees.setdefault((box or self.e.sandbox, tree), asyncio.Lock())
+        async with lock:
+            return await self._carry(a, tree, onto, step, box)
+
+    async def _carry(self, a: dict, tree: str, onto: str, step: str, box: str) -> dict:
         a = await self.ensure_split(a)
         await self.sync(a)
         mirror = await self.mirror(a["upstream"])
