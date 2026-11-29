@@ -873,3 +873,52 @@ async def test_input_for_a_command_that_ended_without_reading_it_isnt_an_error_o
     """The container isn't running: podman exec ends at once, saying so, and that's what is returned."""
     rc, out = await podman.run(["sh", "-c", "echo 'Error: no container' >&2; exit 125"], input=b"x" * (4 << 20), timeout=10)
     assert rc == 125 and "no container" in out
+
+
+async def test_a_start_podman_doesnt_answer_is_given_up_whole_and_not_tried_again(fake_sandbox, tmp_path, monkeypatch):
+    """A start makes about a dozen podman calls, each given up to two minutes, and a failed start was tried once more:
+    with Podman not answering (its storage on a share that has gone, a stuck conmon), most of an hour, with Reset
+    refused all that time. The whole start has START_SECONDS now, and isn't tried again at once."""
+    from davibemanager import engine as engine_mod
+    calls, script = fake_sandbox
+    script["source"] = str(tmp_path / "gw")
+    asked = []
+
+    async def ensure_running(name, image, gw, **kw):
+        asked.append(name)
+        await asyncio.Event().wait()                     # Podman doesn't answer
+    monkeypatch.setattr(podman, "ensure_running", ensure_running)
+    monkeypatch.setattr(engine_mod, "START_SECONDS", 0.3)
+    e = await _engine(tmp_path)
+    started = time.monotonic()
+    await asyncio.wait_for(e._start_workspace(), 5)
+    assert time.monotonic() - started < 2
+    assert e.workspace["state"] == "failed" and "didn't start the sandbox within" in e.workspace["error"]
+    assert asked == ["dvm-sandbox"]
+    await e.gateway.stop()
+
+
+async def test_resetting_stops_a_start_under_way_rather_than_wait_for_it(fake_sandbox, tmp_path, monkeypatch):
+    calls, script = fake_sandbox
+    script["source"] = str(tmp_path / "gw")
+    gate = asyncio.Event()
+
+    async def build_image(on_line=None, *, source=podman.SNAPSHOT_URI):
+        await gate.wait()                                # an hour of building
+        return "localhost/img:1"
+    monkeypatch.setattr(podman, "build_image", build_image)
+    e = await _engine(tmp_path)
+    cleared = []
+
+    async def clear():
+        cleared.append(1)
+        return 0
+    monkeypatch.setattr(e, "_clear_sandbox", clear)
+    monkeypatch.setattr(e, "_note", lambda *a, **k: None)
+    e.start_workspace()
+    await asyncio.sleep(0.05)
+    starting = e._workspace_task
+    restarted = []
+    monkeypatch.setattr(e, "start_workspace", lambda: restarted.append(1))
+    await asyncio.wait_for(e.reset_workspace(), 3)
+    assert starting.cancelled() and cleared and restarted

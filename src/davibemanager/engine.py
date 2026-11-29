@@ -67,6 +67,10 @@ from .workspace import podman
 from .workspace import scripts as sandbox_scripts
 
 SANDBOX = "dvm-sandbox"            # the one sandbox container, and the prefix of its volumes
+# the sandbox's start once its image is there (a dozen podman calls, each with a limit of its own): all of it, at most
+START_SECONDS = 300
+# a start stopped (a reset, a removal) is given this long to clear up what it began (podman.build_image)
+STOPPED_START_SECONDS = 30
 REVIEW_CONCURRENCY = 3
 # how long the assistant waits for the user's decision before it is told to carry on without it
 # (Claude Code's own limit on a tool call is set above this, in _builder_env)
@@ -115,6 +119,10 @@ __all__ = ["Engine", "UserError"]
 
 # one of the app's own clean builds failed: at which step (start, snapshot, packages, build), and its log
 CheckFailed = appmanager_mod.PortFailed
+
+
+class _StartTimedOut(podman.PodmanError):
+    """Podman didn't start the sandbox within START_SECONDS: not tried again at once (it would wait as long)."""
 
 
 def _last_lines(log: str, n: int = 2500) -> str:
@@ -1927,6 +1935,62 @@ class Engine:
             return s.image_mirror, f"your mirror ({urlparse(s.image_mirror).hostname})"
         return "", ""
 
+    async def _start_container(self, image: str) -> str:
+        """The sandbox's container started on `image` (made again first where it must be), and its gateway: the
+        container's state. Part of _start_workspace, which gives all of it START_SECONDS."""
+        if self.gateway is None:
+            self.gateway = Gateway(self._gateway_dir(), self._builder_upstream, on_event=self._network_event,
+                                   on_progress=lambda p: self.emit("thinking", **p), refuse_host=self._refuse_host)
+            await self.gateway.start()
+        s = self.cfg.settings
+        limits = dict(project_id="sandbox", memory=s.container_memory, cpus=s.container_cpus,
+                      pids=s.container_pids)
+        if self._first_start:
+            self._first_start = False
+            _end_old_guards(SANDBOX)        # a dead copy's watcher mustn't stop this copy's sandbox
+            await podman.remove_check(SANDBOX)    # a clean build a dead copy left
+            if await podman.state(SANDBOX) == "running":
+                # left running by a copy of the app that didn't get to stop it (killed, crashed):
+                # whatever it was doing in there stops now, not carries on unwatched
+                app_log("sandbox_left_running")
+                await podman.stop(SANDBOX)
+        source = await podman.gateway_source(SANDBOX)
+        if source and Path(source) != self.gateway.dir:
+            # made with another gateway directory (another runtime dir): it couldn't reach this one
+            app_log("sandbox_recreated", reason="gateway moved", was=source, now=str(self.gateway.dir))
+            await podman.recreate(SANDBOX)
+        elif source and (have := await podman.limits(SANDBOX)) is not None and have != podman.wanted_limits(
+                s.container_memory, s.container_cpus, s.container_pids):
+            # its memory, processors or processes changed in Settings: a container gets the limits it was
+            # made with whenever it starts, so it is made again with them (its files kept)
+            app_log("sandbox_recreated", reason="limits changed", was=have)
+            await podman.recreate(SANDBOX)
+        elif source and not await podman.has_mount(SANDBOX, podman.MIRROR_HOME):
+            # made before the official sources' copies had a volume of their own (which the app's
+            # clean containers read too): made again with it, its files kept, the copies fetched again
+            app_log("sandbox_recreated", reason="mirrors volume added")
+            await podman.recreate(SANDBOX)
+        st = await podman.ensure_running(SANDBOX, image, self.gateway.dir, **limits)
+        if st == "running" and not await podman.sees_gateway(SANDBOX):
+            # the mount went stale under a running container (its directory was made again)
+            app_log("sandbox_restarted", reason="gateway not visible inside")
+            await podman.stop(SANDBOX)
+            st = await podman.ensure_running(SANDBOX, image, self.gateway.dir, **limits)
+            if st == "running" and not await podman.sees_gateway(SANDBOX):
+                raise podman.PodmanError("The sandbox can't see the app's gateway, so it would have no way "
+                                         "out. Try resetting the sandbox (Settings).")
+        if st != "running":
+            raise podman.PodmanError(f"The sandbox stopped right after starting ({st}).\n"
+                                     + await podman.logs(SANDBOX))
+        fixed = await podman.own_folders(SANDBOX)
+        if fixed:
+            app_log("sandbox_folders_owned", folders=fixed)
+        # before the assistant runs anything in it: a new mirrors volume is the agent's until then
+        rc, out = await podman.own_mirrors(SANDBOX)
+        if rc != 0:
+            raise podman.PodmanError(f"The sandbox's copies of official sources couldn't be set up: {out.strip()[-300:]}")
+        return st
+
     async def _start_workspace(self) -> None:
         watch = podman.BuildWatch()
         shown = {"at": 0.0, "what": None, "trouble": ""}
@@ -1965,57 +2029,15 @@ class Engine:
                 self._set_workspace(state="building", step="Checking the sandbox…")
                 image = await podman.build_image(progress, source=source)
                 self._set_workspace(state="starting", step="Starting the sandbox…")
-                if self.gateway is None:
-                    self.gateway = Gateway(self._gateway_dir(), self._builder_upstream, on_event=self._network_event,
-                                           on_progress=lambda p: self.emit("thinking", **p), refuse_host=self._refuse_host)
-                    await self.gateway.start()
-                s = self.cfg.settings
-                limits = dict(project_id="sandbox", memory=s.container_memory, cpus=s.container_cpus,
-                              pids=s.container_pids)
-                if self._first_start:
-                    self._first_start = False
-                    _end_old_guards(SANDBOX)        # a dead copy's watcher mustn't stop this copy's sandbox
-                    await podman.remove_check(SANDBOX)    # a clean build a dead copy left
-                    if await podman.state(SANDBOX) == "running":
-                        # left running by a copy of the app that didn't get to stop it (killed, crashed):
-                        # whatever it was doing in there stops now, not carries on unwatched
-                        app_log("sandbox_left_running")
-                        await podman.stop(SANDBOX)
-                source = await podman.gateway_source(SANDBOX)
-                if source and Path(source) != self.gateway.dir:
-                    # made with another gateway directory (another runtime dir): it couldn't reach this one
-                    app_log("sandbox_recreated", reason="gateway moved", was=source, now=str(self.gateway.dir))
-                    await podman.recreate(SANDBOX)
-                elif source and (have := await podman.limits(SANDBOX)) is not None and have != podman.wanted_limits(
-                        s.container_memory, s.container_cpus, s.container_pids):
-                    # its memory, processors or processes changed in Settings: a container gets the limits it was
-                    # made with whenever it starts, so it is made again with them (its files kept)
-                    app_log("sandbox_recreated", reason="limits changed", was=have)
-                    await podman.recreate(SANDBOX)
-                elif source and not await podman.has_mount(SANDBOX, podman.MIRROR_HOME):
-                    # made before the official sources' copies had a volume of their own (which the app's
-                    # clean containers read too): made again with it, its files kept, the copies fetched again
-                    app_log("sandbox_recreated", reason="mirrors volume added")
-                    await podman.recreate(SANDBOX)
-                st = await podman.ensure_running(SANDBOX, image, self.gateway.dir, **limits)
-                if st == "running" and not await podman.sees_gateway(SANDBOX):
-                    # the mount went stale under a running container (its directory was made again)
-                    app_log("sandbox_restarted", reason="gateway not visible inside")
-                    await podman.stop(SANDBOX)
-                    st = await podman.ensure_running(SANDBOX, image, self.gateway.dir, **limits)
-                    if st == "running" and not await podman.sees_gateway(SANDBOX):
-                        raise podman.PodmanError("The sandbox can't see the app's gateway, so it would have no way "
-                                                 "out. Try resetting the sandbox (Settings).")
-                if st != "running":
-                    raise podman.PodmanError(f"The sandbox stopped right after starting ({st}).\n"
-                                             + await podman.logs(SANDBOX))
-                fixed = await podman.own_folders(SANDBOX)
-                if fixed:
-                    app_log("sandbox_folders_owned", folders=fixed)
-                # before the assistant runs anything in it: a new mirrors volume is the agent's until then
-                rc, out = await podman.own_mirrors(SANDBOX)
-                if rc != 0:
-                    raise podman.PodmanError(f"The sandbox's copies of official sources couldn't be set up: {out.strip()[-300:]}")
+                try:
+                    async with asyncio.timeout(START_SECONDS):
+                        st = await self._start_container(image)
+                except TimeoutError:
+                    # Podman not answering (its storage on a share that has gone, a stuck conmon): until Nov 2026 each of
+                    # its dozen calls here waited out its own limit (two minutes, most), twice over, Reset refused
+                    raise _StartTimedOut(f"Podman didn't start the sandbox within {START_SECONDS // 60} minutes, so it "
+                                         "was stopped. Restarting the computer often helps, or resetting the sandbox "
+                                         "(Settings).") from None
                 self._guard_sandbox()
                 # an image built from somewhere else than the snapshot (Settings) says so in Settings
                 built_from = await podman.image_source(image)
@@ -2044,6 +2066,8 @@ class Engine:
                 error = f"{type(e).__name__}: {e}" if not str(e) else str(e)
                 error = error[-3000:]
                 app_log("sandbox_start_failed", attempt=attempt, error=error)
+                if isinstance(e, _StartTimedOut):
+                    break                       # once more would wait as long
                 if attempt == 1:
                     # often a race with the previous run still stopping it: once more, a moment later
                     self._set_workspace(state="starting", step="Trying again…")
@@ -2257,9 +2281,7 @@ class Engine:
         remembers, and is told once what happened), and the files they attached are put back too. Only work
         the assistant hadn't delivered is lost."""
         self._sandbox_idle()
-        if self._workspace_task and not self._workspace_task.done():
-            # deleted under a start in progress, it would be half made (a build killed leaves its parts)
-            raise UserError("Wait for the sandbox to finish starting first.")
+        await self._stop_starting()
         lost = await self._clear_sandbox()
         # what came from this computer stays known: the sessions that were kept hold it
         self._set_workspace(state="stopped")
@@ -2270,6 +2292,16 @@ class Engine:
         self.start_workspace()
 
     # ---------------------------------------------------------------- removing the sandbox, and Podman
+
+    async def _stop_starting(self) -> None:
+        """A start of the sandbox under way (an image being built, Podman not answering) stopped, as a reset or a
+        removal begins: a build stopped removes what it began (podman.build_image), and is given
+        STOPPED_START_SECONDS for that before the reset goes on without it. Until Nov 2026 a reset was refused while
+        the sandbox started, which could be an hour of building, or a dozen podman calls that didn't answer."""
+        task = self._workspace_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=STOPPED_START_SECONDS)
 
     def removal_view(self) -> dict:
         """Settings → The sandbox: how Podman would be uninstalled here, and how a removal is going."""
@@ -2293,12 +2325,7 @@ class Engine:
 
     async def _remove_sandbox(self, uninstall_podman: bool) -> None:
         try:
-            if self._workspace_task and not self._workspace_task.done():
-                self._workspace_task.cancel()           # a build, or a start, under way
-                try:
-                    await self._workspace_task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001 - it's being removed
-                    pass
+            await self._stop_starting()                 # a build, or a start, under way
             removed: list[str] = []
             if shutil.which("podman"):
                 await self._clear_sandbox()
