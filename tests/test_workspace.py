@@ -944,3 +944,60 @@ async def test_a_start_whose_one_podman_call_ran_out_says_how_long_it_waited(fak
     assert "within 5 minutes" not in error and "didn't answer" in error and "0 seconds" in error
     await e.gateway.stop()
 
+
+def test_a_stopped_builds_steps_are_found_by_their_scope_and_the_builds_own_argument(tmp_path, monkeypatch):
+    """Killing `podman build` leaves the RUN step it was running going on, in a scope of its own: only this app's
+    build steps are ended (a Buildah step's cgroup, and the pinned CLAUDE_SHA256 argument in its environment)."""
+    killed = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    marker = f"CLAUDE_SHA256={pins.CLAUDE_SHA256}"
+    step = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/crun-buildah-buildah2074733990.scope/container\n"
+    for pid, cgroup, env in (("101", step, f"APT_URI=x\0{marker}\0HOME=/root\0"),     # ours: apt-get of a step
+                             ("102", step, "APT_URI=x\0CLAUDE_SHA256=other\0"),       # the user's own build's step
+                             ("103", "0::/user.slice/app.slice/dvm.service\n", f"{marker}\0"),   # not a step
+                             ("104", step, f"{marker}x\0"),                           # not that value
+                             ("self", step, f"{marker}\0")):                          # not a process
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "cgroup").write_text(cgroup)
+        (tmp_path / pid / "environ").write_bytes(env.encode())
+    import signal
+    assert podman.end_stopped_steps(tmp_path) == [101] and killed == [(101, signal.SIGKILL)]
+    assert podman.end_stopped_steps(tmp_path / "gone") == []
+
+
+async def test_a_build_stopped_ends_the_step_it_was_running_and_a_failed_one_has_none(monkeypatch, tmp_path):
+    """Reset during a build left its apt-get running (Fedora 44, Podman 5.8, Nov 2026), holding the download cache's
+    lock: the next build's apt-get couldn't have it, and tried again and again."""
+    async def missing(tag):
+        return False
+    monkeypatch.setattr(podman, "image_exists", missing)
+    cli = tmp_path / "claude"
+    cli.write_bytes(b"cli")
+    monkeypatch.setattr(podman, "bundled_cli", lambda: cli)
+    monkeypatch.setattr(pins, "CLAUDE_SHA256", __import__("hashlib").sha256(b"cli").hexdigest())
+    monkeypatch.setattr(podman, "_ca_bundle", lambda: "/etc/ssl/certs/ca-certificates.crt")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(podman, "apt_cache_dir", lambda: tmp_path / "cache")
+    ended, building = [], asyncio.Event()
+
+    async def run(argv, **kw):
+        if argv[1:2] == ["build"]:
+            building.set()
+            if fails:
+                return 1, "E: Failed to fetch https://snapshot.ubuntu.com/x  503  Service Unavailable [IP: 1.2.3.4 443]"
+            await asyncio.Event().wait()                 # building, until stopped
+        return 0, ""
+    monkeypatch.setattr(podman, "run", run)
+    monkeypatch.setattr(podman, "end_stopped_steps", lambda: ended.append(1) or [])
+    fails = False
+    task = asyncio.ensure_future(podman.build_image())
+    await asyncio.wait_for(building.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.1)
+    assert ended == [1]
+    fails = True
+    with pytest.raises(podman.BuildError):
+        await podman.build_image()
+    assert ended == [1]                                  # it ended by itself: nothing of it runs on

@@ -292,8 +292,9 @@ async def build_image(on_line: Callable[[str], None] | None = None, *, source: s
             # a build that failed, or was stopped, leaves a Buildah container for each step it began, and
             # its scratch folders (one holds a copy of the build's files, the CLI's 200 MB among them);
             # stopping it gently doesn't help. Only those it made are removed. Its finished steps' layers
-            # stay, so the next build starts from them
-            await asyncio.shield(_after_build(before, made, scratch, failed=rc != 0))
+            # stay, so the next build starts from them. One stopped (rc None: Reset, Remove, quitting, its hour)
+            # has the step it was running ended first (end_stopped_steps)
+            await asyncio.shield(_after_build(before, made, scratch, failed=rc != 0, stopped=rc is None))
     if rc != 0:
         raise build_failure(out)
     return tag
@@ -336,10 +337,54 @@ def _scratch_dir() -> Path:
     return Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=_scratch_root()))
 
 
-async def _after_build(before: dict[str, str], made: list[str], scratch: Path, *, failed: bool) -> None:
+async def _after_build(before: dict[str, str], made: list[str], scratch: Path, *, failed: bool,
+                       stopped: bool = False) -> None:
+    if stopped:
+        try:
+            ended = await asyncio.wait_for(asyncio.to_thread(end_stopped_steps), STEPS_SECONDS)
+        except (TimeoutError, OSError):
+            ended = []
+        if ended:
+            await asyncio.sleep(0.5)            # (gone, before their containers are removed)
     if failed:
         await _remove_build_debris(before, made)
     await _remove_scratch(scratch)
+
+
+# Killing `podman build` doesn't end the step it was running: Buildah runs each RUN step in a pid namespace and a
+# systemd scope of its own (crun-buildah-buildah….scope), which carries on by itself. Until Nov 2026 a build
+# stopped by Reset (or Remove, or quitting) went on with its apt-get there, minutes of downloads and tries again,
+# holding the download cache's lock (image-apt-cache is mounted into every build): the next build's apt-get
+# couldn't have it, and waited out its own tries (seen live on Fedora 44, Podman 5.8).
+STEP_CGROUP = "buildah"
+STEPS_SECONDS = 5.0
+
+
+def end_stopped_steps(proc: Path | None = None) -> list[int]:
+    """The processes of this app's image build steps that are still running once its build was stopped, ended
+    (SIGKILL; the step's first process is its pid namespace's init, so all of it goes): this user's processes in a
+    Buildah step's cgroup whose environment has the build's own CLAUDE_SHA256 argument (pins.py), which no other
+    build has. Their pids. Only /proc is read, and a process's environment only once its cgroup says it is a step."""
+    import signal
+
+    proc = proc or Path("/proc")
+    marker = f"CLAUDE_SHA256={pins.CLAUDE_SHA256}".encode()
+    me, ended = os.getuid(), []
+    try:
+        pids = [p for p in proc.iterdir() if p.name.isdigit()]
+    except OSError:
+        return []
+    for p in pids:
+        try:
+            if p.stat().st_uid != me or STEP_CGROUP not in (p / "cgroup").read_text():
+                continue
+            if marker not in (p / "environ").read_bytes().split(b"\0"):
+                continue
+            os.kill(int(p.name), signal.SIGKILL)
+        except (OSError, ValueError):
+            continue
+        ended.append(int(p.name))
+    return ended
 
 
 async def _remove_build_debris(before: dict[str, str], made: list[str]) -> None:
