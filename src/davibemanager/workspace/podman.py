@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlparse
 
-from .. import podmansetup
+from .. import podmansetup, procs
 from ..config import data_dir
 from ..hostenv import host_env
 from ..netpolicy import shown
@@ -215,7 +215,12 @@ async def run(argv: list[str], *, timeout: float = 120, input: bytes | None = No
                 pipe = proc._transport.get_pipe_transport(fd)
                 if pipe is not None:
                     pipe.close()
-            await proc.wait()
+            # and it is waited for procs.END_SECONDS at most: a podman stuck in the kernel (its storage on a share
+            # that has gone, a FUSE mount) doesn't go when killed, and until Nov 2026 its caller waited with it
+            try:
+                await asyncio.wait_for(proc.wait(), procs.END_SECONDS)
+            except asyncio.TimeoutError:
+                pass                    # reaped by the child watcher when it does go
         raise
     return rc, "".join(out)
 

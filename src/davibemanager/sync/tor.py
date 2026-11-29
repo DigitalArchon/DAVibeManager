@@ -37,6 +37,7 @@ from typing import Callable
 
 from . import onion as onion_mod
 from . import wire
+from .. import procs
 
 SERVER_TO_CONTROLLER = b"Tor safe cookie authentication server-to-controller hash"
 CONTROLLER_TO_SERVER = b"Tor safe cookie authentication controller-to-server hash"
@@ -550,7 +551,11 @@ class Tor:
                 await asyncio.wait_for(proc.wait(), 5)
             except asyncio.TimeoutError:
                 proc.kill()
-                await proc.wait()
+                try:
+                    # not waited for longer: one that doesn't go when killed is left to go when it can (procs.py)
+                    await asyncio.wait_for(proc.wait(), procs.END_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
         for task in self._tasks:
             task.cancel()
         self._tasks.clear()

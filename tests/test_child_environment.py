@@ -22,7 +22,8 @@ from davibemanager.workspace import podman
 SRC = Path(__file__).resolve().parents[1] / "src" / "davibemanager"
 STARTS = {("subprocess", "run"), ("subprocess", "Popen"), ("subprocess", "call"),
           ("subprocess", "check_call"), ("subprocess", "check_output"),
-          ("asyncio", "create_subprocess_exec"), ("asyncio", "create_subprocess_shell")}
+          ("asyncio", "create_subprocess_exec"), ("asyncio", "create_subprocess_shell"),
+          ("procs", "run")}                 # the app's own subprocess.run (tests/test_never_freeze.py)
 
 
 def test_every_program_started_is_given_an_environment_of_its_own():

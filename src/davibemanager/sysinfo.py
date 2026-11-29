@@ -13,6 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import procs
 from .hostenv import host_env
 
 PARTS = ("system", "hardware")
@@ -40,8 +41,8 @@ def _run(argv: list[str], timeout: float = 5) -> str:
         return ""
     try:
         # the environment as it was before this app changed it for itself (hostenv: GTK_USE_PORTAL)
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                              env=host_env(LC_ALL="C")).stdout
+        return procs.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                         env=host_env(LC_ALL="C")).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 

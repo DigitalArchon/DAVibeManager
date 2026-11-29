@@ -29,7 +29,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import appimage, omarchy
+from . import appimage, omarchy, procs
 from .config import write_private
 from .hostenv import host_env
 from .llm.secure_http import loads
@@ -50,8 +50,9 @@ def _which(name: str) -> str | None:
 
 def _run(argv: list[str], timeout: float = TIMEOUT, answers: str | None = None) -> str:
     try:
-        p = subprocess.run(argv, env=host_env(), input=answers, stdin=None if answers is not None else subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=timeout, cwd=os.path.expanduser("~"))
+        # ended at its time and not waited for after (procs.run: subprocess.run's kill then waited without a limit)
+        p = procs.run(argv, env=host_env(), input=answers, stdin=None if answers is not None else subprocess.DEVNULL,
+                      capture_output=True, text=True, timeout=timeout, cwd=os.path.expanduser("~"))
     except FileNotFoundError as e:
         raise IntegrationError(f"{argv[0]} isn't installed") from e
     except subprocess.TimeoutExpired as e:
@@ -106,8 +107,8 @@ class GearLever:
             return [native]
         if flatpak := _which("flatpak"):
             try:
-                subprocess.run([flatpak, "info", GEARLEVER_FLATPAK], env=host_env(), capture_output=True,
-                               timeout=20, check=True)
+                procs.run([flatpak, "info", GEARLEVER_FLATPAK], env=host_env(), capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=20, check=True)
                 return [flatpak, "run", GEARLEVER_FLATPAK]
             except (subprocess.SubprocessError, OSError):
                 return None

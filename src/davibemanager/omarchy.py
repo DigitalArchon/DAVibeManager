@@ -24,7 +24,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from . import appimage, sysinfo
+from . import appimage, procs, sysinfo
 from .config import write_private
 from .hostenv import HOST_TYPELIB_DIRS, host_env
 
@@ -83,7 +83,8 @@ def _version(path: str) -> str:
     cmd = shutil.which("omarchy-version") or (str(Path(path, "bin", "omarchy-version")) if path else "")
     if cmd:
         try:
-            out = subprocess.run([cmd], env=host_env(), capture_output=True, text=True, timeout=5).stdout.strip()
+            out = procs.run([cmd], env=host_env(), capture_output=True, text=True, timeout=5,
+                            stdin=subprocess.DEVNULL).stdout.strip()
             if out:
                 return out.splitlines()[0][:40]
         except (OSError, subprocess.SubprocessError):
@@ -202,6 +203,6 @@ def refresh_caches() -> None:
         if not shutil.which(argv[0]) or not Path(argv[-1]).is_dir():
             continue
         try:
-            subprocess.run(argv, env=host_env(), capture_output=True, timeout=60)
+            procs.run(argv, env=host_env(), capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             pass
