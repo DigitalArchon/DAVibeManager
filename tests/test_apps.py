@@ -1305,3 +1305,11 @@ async def test_a_rebuild_waiting_for_its_turn_can_be_stopped(gthumb, monkeypatch
         assert task.cancelled() and "gthumb" not in m.building and m._build_lock.locked()
     finally:
         m._build_lock.release()
+
+
+async def test_a_summary_cut_short_by_the_app_ending_isnt_shown_as_under_way_for_good(gthumb):
+    engine, _, _, _ = gthumb
+    a = apps.load("gthumb")
+    apps.save({**a, "update": {"status": "available", "latest": "3.12.8", "summary": {"status": "checking"}}})
+    view = next(x for x in engine.app_manager.apps() if x["id"] == "gthumb")
+    assert view["update"]["summary"]["status"] == "error"          # the card offers it again

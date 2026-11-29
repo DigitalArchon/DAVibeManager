@@ -147,6 +147,7 @@ class AppManager:
         # was made lets it finish by itself (Engine.stop_turn); the next one for that tree waits for it
         self._trees: dict[tuple[str, str], asyncio.Lock] = {}
         self._build_tasks: dict[str, asyncio.Task] = {}   # app id -> the task building it (or waiting to): Stop
+        self._summarizing: set[str] = set()       # apps whose change log is being summarised now
 
     # ---------------------------------------------------------------- views
 
@@ -156,6 +157,10 @@ class AppManager:
         for a in apps.list_all():
             installed = (a.get("installed") or {}).get("build")
             latest = a["builds"][-1] if a.get("builds") else ""
+            u = a.get("update") or {}
+            if (u.get("summary") or {}).get("status") == "checking" and a["id"] not in self._summarizing:
+                # recorded as under way by a run that ended meanwhile: never "Summarising…" for good
+                a = {**a, "update": {**u, "summary": {"status": "error", "error": "It was cut short. Ask again."}}}
             out.append({**a, "latest": builds.get(latest), "installed_build": builds.get(installed),
                         "previous_build": builds.get((a.get("previous") or {}).get("build", "")),
                         "building": self.building.get(a["id"]),
@@ -840,6 +845,7 @@ class AppManager:
         if u.get("security_lines"):
             parts.append("Lines that mention security (found by keyword):\n" + fence("\n".join(u["security_lines"])))
         a = apps.save({**a, "update": {**u, "summary": {"status": "checking"}}})
+        self._summarizing.add(app_id)
         self.changed()
         try:
             out = await self.e._review(prompts.CHANGELOG_SUMMARY_PROMPT, "\n\n".join(parts), "changelog_summary", app=app_id)
@@ -848,6 +854,8 @@ class AppManager:
             apps.save({**a, "update": {**a["update"], "summary": {"status": "error", "error": str(e)}}})
             self.changed()
             raise
+        finally:
+            self._summarizing.discard(app_id)
         summary = {"status": "done", "model": out["model"], **parse_summary(out["text"]), "at": time.time()}
         a = self.app(app_id)
         apps.save({**a, "update": {**a["update"], "summary": summary}})

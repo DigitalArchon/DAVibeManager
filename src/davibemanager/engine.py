@@ -72,6 +72,9 @@ START_SECONDS = 300
 # a start stopped (a reset, a removal) is given this long to clear up what it began (podman.build_image)
 STOPPED_START_SECONDS = 30
 REVIEW_CONCURRENCY = 3
+# a reviewer's answer (a second opinion, a change log summarised, a shared app's changes read), in all at most: its
+# model's TEE attestation, if it has one, and its reply (whose client gives each read five minutes, and a try again)
+REVIEW_SECONDS = 300
 # how long the assistant waits for the user's decision before it is told to carry on without it
 # (Claude Code's own limit on a tool call is set above this, in _builder_env)
 WAIT_FOR_USER = 29 * 60
@@ -259,6 +262,7 @@ class Engine:
         self._unplaced: list[dict] = []       # files sent while the sandbox wasn't running: put there first
         self._background: set[asyncio.Task] = set()
         self._review_slots = asyncio.Semaphore(REVIEW_CONCURRENCY)
+        self._reviews: dict[tuple[str, int], asyncio.Task] = {}   # (chat id, request id) -> its second opinion's task
         self.gateway: Gateway | None = None
         self.builder: BuilderSession | None = None
         self.activity: dict | None = None      # what the sandbox is doing, while the assistant or the app works in it
@@ -1757,7 +1761,25 @@ class Engine:
     def _auto_review(self, r: HostRequest) -> None:
         if self._wants_review(r) and r.status == "pending":
             r.review = {"status": "checking", "auto": True}
-            self._spawn(self._review_slot(r, self.conv))
+            self._keep_review(r, self.conv, self._spawn(self._review_slot(r, self.conv)))
+
+    def _keep_review(self, r: HostRequest, conv: Conversation, task: asyncio.Task) -> asyncio.Task:
+        """A second opinion's task, for its card's Stop (stop_review), until it ends."""
+        key = (conv.id, r.id)
+        self._reviews[key] = task
+        task.add_done_callback(lambda t: self._reviews.pop(key, None) if self._reviews.get(key) is t else None)
+        return task
+
+    def stop_review(self, rid: int) -> None:
+        """The card's Stop on a second opinion being got: ended at once, nothing of it shown or kept; its button asks
+        again. Until Nov 2026 one couldn't be stopped, and took as long as its reviewer did."""
+        r = self._request(rid)
+        task = self._reviews.pop((self.conv.id, rid), None) if self.conv else None
+        if task is not None and not task.done():
+            task.cancel()
+        if r.review.get("status") == "checking":
+            r.review = {}
+            self._request_changed(r)
 
     async def _review_slot(self, r: HostRequest, conv: Conversation) -> None:
         async with self._review_slots:
@@ -1792,11 +1814,18 @@ class Engine:
                **({"private": True} if found.sealed else {})}
         started = time.monotonic()
         try:
-            await self.models.tee_guard(prov, model)          # a TEE model's enclave attested first, or nothing goes
-            check = self.models.reply_check(prov, model)      # its reply's check, against the attestation made now
-            self.log("sent_to_reviewer", purpose=purpose, provider=prov.name, model=model, tier=tier, **log)
-            client = self.models.client(prov, model)
-            text = await self.models.complete(client, prov, model, messages)
+            # all of it REVIEW_SECONDS at most: until Nov 2026 the reply alone could take five minutes a read, twice
+            async with asyncio.timeout(REVIEW_SECONDS):
+                await self.models.tee_guard(prov, model)      # a TEE model's enclave attested first, or nothing goes
+                check = self.models.reply_check(prov, model)  # its reply's check, against the attestation made now
+                self.log("sent_to_reviewer", purpose=purpose, provider=prov.name, model=model, tier=tier, **log)
+                client = self.models.client(prov, model)
+                text = await self.models.complete(client, prov, model, messages)
+        except TimeoutError as e:
+            self._network_event({**row, "status": 504, "error": "no answer in time",
+                                 "seconds": round(time.monotonic() - started, 2)})
+            raise UserError(f"The reviewer ({model}) didn't answer within {REVIEW_SECONDS // 60} minutes, so it was "
+                            "given up. Try again later, or choose another reviewer in Settings.") from e
         except Exception as e:  # noqa: BLE001
             self._network_event({**row, "status": 502, "error": shown_error(e)[:300],
                                  "seconds": round(time.monotonic() - started, 2)})
@@ -1842,7 +1871,15 @@ class Engine:
                             "Settings (Second opinions).")
 
     async def review_request(self, rid: int, auto: bool = False) -> dict:
-        return await self._second_opinion(self._request(rid), self.conv, auto)
+        """A second opinion the user asked for, on a task of its own their Stop can end (stop_review)."""
+        r = self._request(rid)
+        task = self._keep_review(r, self.conv, asyncio.ensure_future(self._second_opinion(r, self.conv, auto)))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled() and not asyncio.current_task().cancelling():
+                return r.review                 # stopped: its card asks again
+            raise
 
     async def _second_opinion(self, r: HostRequest, conv: Conversation, auto: bool = False) -> dict:
         """A second opinion on the request `r` of the chat `conv`, the card it is put on that chat's whichever is

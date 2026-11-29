@@ -501,3 +501,32 @@ async def test_a_command_that_couldnt_be_started_is_told_to_the_assistant_waitin
     engine.run_request(rid)
     told = await asyncio.wait_for(task, 5)
     assert engine.requests[rid].status == "failed" and "couldn't be run on the user's computer" in told and "pkexec" in told
+
+
+async def test_a_second_opinion_can_be_stopped_and_has_a_limit(env, monkeypatch):
+    """A second opinion couldn't be stopped, and its reviewer had five minutes a read, twice over: the card's Stop
+    ends it at once (its button asks again), and the whole of one has REVIEW_SECONDS."""
+    from davibemanager import engine as engine_mod
+    from davibemanager.engine import UserError
+    engine, _, _ = env
+    engine.cfg.settings.second_opinion = "off"
+    gate = asyncio.Event()
+
+    async def review(system, context, purpose, **log):
+        await gate.wait()                                  # a reviewer that doesn't answer
+    monkeypatch.setattr(engine, "_review", review)
+    r = await _a_card_whose_turn_has_ended(engine, "rm -rf ~/.cache/thumbnails")
+    asked = asyncio.ensure_future(engine.review_request(1))
+    await asyncio.sleep(0.02)
+    assert r.review["status"] == "checking"
+    engine.stop_review(1)
+    assert r.review == {}
+    assert await asyncio.wait_for(asked, 1) == {}           # the click that asked gets its answer: none
+    monkeypatch.setattr(engine, "_review", engine_mod.Engine._review.__get__(engine))
+    monkeypatch.setattr(engine_mod, "REVIEW_SECONDS", 0.3)
+
+    async def never(*a, **k):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(engine.models, "complete", never)
+    with pytest.raises(UserError, match="didn't answer within"):
+        await asyncio.wait_for(engine._review("system", "context", "second_opinion"), 3)

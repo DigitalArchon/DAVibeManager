@@ -1057,9 +1057,10 @@ const RISK = {
 };
 const REVIEW = { ok: "✓ Second opinion: looks fine", care: "⚠ Second opinion: be careful", stop: "✗ Second opinion: don't run this" };
 
-function reviewEl(review) {
+function reviewEl(review, stop) {
   if (!review?.status) return null;
-  if (review.status === "checking") return h("div", { class: "review" }, h("span", { class: "spinner" }), " Getting a second opinion…");
+  if (review.status === "checking") return h("div", { class: "review" }, h("span", { class: "spinner" }), " Getting a second opinion…",
+    stop ? h("button", { class: "small ghost", onclick: stop }, "Stop") : null);
   if (review.status === "error") return h("div", { class: "review" }, `Second opinion not available: ${review.error}`);
   return h("div", { class: `review ${review.level}`, title: "Click to read it all",
     onclick: () => modal({ title: "Second opinion", body: h("div", {}, h("div", { class: "small muted" }, `${review.model}${review.tier === "e2ee" ? " · private" : ""}`), h("pre", {}, review.text)), buttons: [{ label: "Close" }] }) },
@@ -1090,7 +1091,7 @@ function requestCard(r) {
   // the AI called it read-only, but the local rules don't know it as a command that only reads:
   // it's shown as a change, and the card says why rather than leaving it to look like the AI's mistake
   else if (r.unconfirmed) card.append(h("div", { class: "small muted" }, "The AI calls this read-only; the local rules don't know the command, so check what it does."));
-  const rv = reviewEl(r.review);
+  const rv = reviewEl(r.review, () => act("review-stop"));
   if (rv) card.append(rv);
 
   if (r.status === "pending") {

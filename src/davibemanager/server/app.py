@@ -409,6 +409,8 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
             e.decline_request(rid, note)
         elif action == "review":
             return await e.review_request(rid)
+        elif action == "review-stop":
+            e.stop_review(rid)
         else:
             raise HTTPException(404)
         return {"ok": True}
