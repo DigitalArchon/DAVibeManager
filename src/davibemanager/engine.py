@@ -3650,15 +3650,28 @@ class Engine:
         self.log("app_tried", delivery=did, sha256=meta["sha256"])
         self.emit("deliveries", deliveries=self.deliveries())
 
-    def open_app(self, did: str) -> None:
-        """Start an installed AppImage (the user's click), or show an installed source tree."""
+    async def open_app_async(self, did: str) -> None:
+        """open_app for the window: whether the app is where it was installed asked by a Python of its own (the
+        folder may be on a share that has gone: folders.kind), never on the event loop."""
+        target = self._delivery(did)[1].get("installed_to")
+        there = None
+        if target:
+            try:
+                there = bool(await folders.kind(str(target), what="The folder it was installed in"))
+            except folders.Stalled as e:
+                raise UserError(str(e)) from None
+        self.open_app(did, there=there)
+
+    def open_app(self, did: str, there: bool | None = None) -> None:
+        """Start an installed AppImage (the user's click), or show an installed source tree. `there`: whether it is
+        where it was installed, when that was asked already (open_app_async)."""
         d, meta = self._delivery(did)
         target = meta.get("installed_to")
         if meta.get("status") != "installed":
             raise UserError("Install it first.")
         if meta.get("installed_via") == "shelly" and not target:
             argv = ["shelly", "run", "appimage", meta["name"]]
-        elif not target or not Path(target).exists():
+        elif not target or not (Path(target).exists() if there is None else there):
             raise UserError("It isn't where it was installed any more. Install it again.")
         else:
             argv = [target] if meta["kind"] == "appimage" else ["xdg-open", target]   # a folder: source, add-on

@@ -482,7 +482,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         if action == "reject":
             e.reject_delivery(did)
         elif action == "open":
-            e.open_app(did)
+            await e.open_app_async(did)         # where it is, asked off the loop
         elif action == "try":
             await e.try_delivery_async(did)
         elif action == "works":
@@ -681,7 +681,12 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         if body.get("delivery"):
             installed = e.delivery_detail(str(body["delivery"])).get("installed_to")
             target = Path(installed) if installed else target
-            target = target if target and target.is_dir() else (target.parent if target else None)
+            try:
+                # (asked off the loop: the install folder may be a share that has gone)
+                folder = bool(target) and await folders.kind(str(target), what="The folder it was installed in") == "folder"
+            except OSError as err:
+                raise UserError(str(err)) from None
+            target = target if folder else (target.parent if target else None)
         if target:
             await asyncio.create_subprocess_exec("xdg-open", str(target), env=host_env())
         return {"ok": True}

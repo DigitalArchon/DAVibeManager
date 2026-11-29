@@ -522,3 +522,8 @@ async def test_a_folder_chosen_in_settings_isnt_looked_at_on_the_event_loop(env,
     with pytest.raises(UserError, match="didn't answer"):
         await engine.save_settings_async({"backup_dir": str(nas / "other")})
     assert engine.cfg.settings.backup_dir == str(nas / "backups")       # nothing saved
+
+
+async def test_what_kind_a_path_is_is_asked_off_the_loop(tmp_path):
+    (tmp_path / "f").write_text("x")
+    assert [await folders.kind(str(p)) for p in (tmp_path, tmp_path / "f", tmp_path / "nothing")] == ["folder", "file", ""]

@@ -596,6 +596,15 @@ async def test_a_terminal_app_is_tried_and_opened_in_a_terminal_window(workspace
     meta = engine.install_delivery("D1")
     engine.open_app("D1")
     assert ran[-1] == ["alacritty", "-e", meta["installed_to"]]
+    # from the window: where it is asked by a Python of its own (its folder may be a share that has gone)
+    from davibemanager import folders
+
+    async def gone(path, what=""):
+        raise folders.Stalled(what)
+    monkeypatch.setattr(folders, "kind", gone)
+    with pytest.raises(UserError, match="didn't answer"):
+        await engine.open_app_async("D1")
+    assert len(ran) == 2
     # with no terminal to open it in, the user is told, and nothing is started
     monkeypatch.setattr(shutil, "which", lambda n: None)
     with pytest.raises(UserError, match="runs in a terminal"):

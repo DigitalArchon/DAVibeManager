@@ -162,6 +162,12 @@ import json, os, sys
 print(json.dumps(os.path.isfile(sys.argv[1])))
 """
 
+KIND = r"""
+import json, os, sys
+p = sys.argv[1]
+print(json.dumps("folder" if os.path.isdir(p) else "file" if os.path.exists(p) else ""))
+"""
+
 
 async def real_paths(*paths: str, what: str = "That folder") -> list[str]:
     """os.path.realpath of each, asked by a Python of its own: Stalled when it didn't answer in SHARE_SECONDS (a
@@ -185,5 +191,13 @@ async def make(path: str, what: str = "The folder") -> None:
 async def is_file(path: str, what: str = "That file") -> bool:
     found = await look(IS_FILE, path)
     if not isinstance(found, bool):
+        raise Stalled(what)
+    return found
+
+
+async def kind(path: str, what: str = "That folder") -> str:
+    """"folder", "file" or "" (not there), asked by a Python of its own: Stalled when it didn't answer."""
+    found = await look(KIND, path)
+    if found not in ("folder", "file", ""):
         raise Stalled(what)
     return found
