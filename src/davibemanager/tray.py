@@ -81,8 +81,33 @@ def claim_single_instance(on_show: Callable[[], None]) -> bool:
                     continue
                 if data.startswith(b"show"):
                     on_show()
-    threading.Thread(target=serve, daemon=True, name="single-instance").start()
+    global _claimed
+    _claimed = (srv, threading.Thread(target=serve, daemon=True, name="single-instance"))
+    _claimed[1].start()
     return True
+
+
+# this copy's name, and the thread that answers on it, while it holds it (claim_single_instance)
+_claimed: tuple[socket.socket, threading.Thread] | None = None
+
+
+def release_single_instance() -> None:
+    """This copy's name given up as it ends (app.leave), so a launch from then on starts a copy of its own. A thread
+    let go on a share that has gone (folders.on_a_thread) can keep the process from ending, and every socket it has
+    open, until the kernel lets the thread go: half a minute after a desktop's gvfs share went (Fedora 44, Nov 2026),
+    when its daemon gave up. A launch meanwhile was told the app was running and its window brought up, with no
+    window to bring up. A close alone frees nothing while the thread waits in accept: shutdown wakes it first."""
+    global _claimed
+    claimed, _claimed = _claimed, None
+    if claimed is None:
+        return
+    srv, thread = claimed
+    try:
+        srv.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    srv.close()
+    thread.join(1)
 
 
 def _tray_host() -> bool:

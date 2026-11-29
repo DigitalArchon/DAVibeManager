@@ -399,11 +399,15 @@ def leave(code=0) -> None:
     for as long as it takes: a backup writing to a share that has gone, an install, an attestation whose service
     stopped answering kept the app (and its single-instance name, so it could not be started again) there for good
     (until Nov 2026). With any of them still at work the exit handlers run, the output is flushed and the process
-    ends here; what they were doing was for an app that is no longer there (DA Media Browser's gui/app._leave)."""
+    ends here; what they were doing was for an app that is no longer there (DA Media Browser's gui/app._leave).
+    The single-instance name is given up first: a thread stuck in the kernel on a share that has gone keeps even
+    an ending process there for a while (tray.release_single_instance)."""
     if isinstance(code, str):
         print(code, file=sys.stderr)
         code = 1
     code = 0 if code is None else code
+    from . import tray as tray_mod
+    tray_mod.release_single_instance()
     if not _lingering():
         raise SystemExit(code)
     try:

@@ -142,3 +142,22 @@ def test_a_notification_is_shown_off_the_thread_that_asked(monkeypatch):
     while len(shown) < 3 and time.monotonic() < deadline:
         time.sleep(0.01)
     assert shown == ["n0", "n1", "n2"]
+
+
+def test_a_copy_that_is_ending_gives_its_name_up_for_the_next_launch(monkeypatch, tmp_path):
+    """A thread let go on a desktop's gvfs share that had gone kept the ending app's process for half a minute, until
+    the share's daemon gave up (Fedora 44, Nov 2026), and its single-instance name with it: a launch meanwhile was told
+    the app was running, its window brought up, and there was no window. The name is given up as the app ends."""
+    import pytest
+
+    from davibemanager import app
+    _name(monkeypatch, tmp_path)
+    assert tray.claim_single_instance(lambda: None) is True
+    monkeypatch.setattr(app, "_lingering", lambda: False)
+    with pytest.raises(SystemExit):
+        app.leave(0)
+    try:
+        assert tray.claim_single_instance(lambda: None) is True         # a launch now starts a copy of its own
+    finally:
+        tray.release_single_instance()
+    tray.release_single_instance()                                      # (nothing held: nothing to do)
