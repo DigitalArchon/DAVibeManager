@@ -439,7 +439,10 @@ building), your chats, settings and API key. It doesn't need the sandbox's own f
 source is fetched again from its official project.
 
 Backups are locked with a password you choose (scrypt and AES-256-GCM): nobody can open one
-without it, so keep it safe. **Settings → Backups** makes one now, restores one, and can make
+without it, so keep it safe. Each is readable by you alone where its folder allows that. A folder
+that doesn't (a network share opened in the file manager, a USB drive formatted for Windows) keeps
+it all the same, and Settings says so: others who can open that folder can copy it, but not open
+it without the password. **Settings → Backups** makes one now, restores one, and can make
 them by itself every day, every week or after each new app or change, into a folder you choose
 (a USB drive, or a folder your cloud storage keeps), keeping the newest few. On a new computer,
 the first screen has **Restore a backup**. Restoring moves what was there aside instead of

@@ -42,7 +42,9 @@ def an_app(name="gThumb", builds=("D1",), installed="D1", size=10):
 
 def make(tmp_path, cfg=None, sessions=None, name="b.dvmbackup"):
     dest = tmp_path / name
-    return dest, backup.write_backup(dest, PASSWORD, cfg or config.Config(), sessions)
+    manifest, private = backup.write_backup(dest, PASSWORD, cfg or config.Config(), sessions)
+    assert private                          # (a folder of this computer's own: readable by this user alone)
+    return dest, manifest
 
 
 def test_a_backup_opens_only_with_its_password_and_holds_each_apps_build(tmp_path):
@@ -564,9 +566,12 @@ async def test_a_backup_folder_that_answers_with_an_io_error_is_unreachable_and_
     assert view["unreachable"] is False and view["unreachable_why"] == ""
 
 
-async def test_a_backup_folder_that_cant_make_it_private_says_so_and_writes_nothing(env, tmp_path, monkeypatch):
-    """A desktop's gvfs share refuses fchmod (Operation not supported): the backup failed with a bare "[Errno 95]",
-    an HTTP 500 to the window (Fedora 44, Nov 2026). Its file is never made readable by others: nothing is written."""
+@pytest.mark.parametrize("refusal", ["EOPNOTSUPP", "EPERM"])
+async def test_a_backup_folder_that_cant_make_it_private_keeps_it_all_the_same_and_says_so(env, tmp_path, monkeypatch, refusal):
+    """A desktop's gvfs share refuses fchmod (Operation not supported): a backup there always failed, first with a
+    bare "[Errno 95]" (an HTTP 500 to the window, Fedora 44, Nov 2026), then saying nothing was written. A backup is
+    encrypted with the user's password (scrypt, AES-256-GCM), so it is kept there, and the user is told it isn't
+    readable by them alone; it restores from there."""
     import errno
     engine, _, _ = env
     an_app()
@@ -576,12 +581,85 @@ async def test_a_backup_folder_that_cant_make_it_private_says_so_and_writes_noth
     real = os.fchmod
 
     def refused(fd, mode):
+        raise OSError(getattr(errno, refusal), os.strerror(getattr(errno, refusal)))
+    monkeypatch.setattr(os, "fchmod", refused)
+    out = await engine.backups.backup(PASSWORD)
+    saved = [p for p in gvfs.iterdir()]
+    assert [p.name for p in saved] == [os.path.basename(out["path"])]          # the backup, and no .part left
+    assert out["note"] == backup.NOT_PRIVATE and "readable by you alone" in out["note"]
+    assert engine.backups.view()["last"]["note"] == backup.NOT_PRIVATE         # Settings says it too
+    raw = saved[0].read_bytes()
+    assert b"gThumb" not in raw and b"sk-test" not in raw and b"Drag a box" not in raw     # all of it encrypted
+    monkeypatch.setattr(os, "fchmod", real)
+    # restored from that folder, as from any other
+    await engine.backups.look()
+    assert [f["name"] for f in engine.backups.view()["found"]] == [saved[0].name]
+    assert (await engine.backups.peek_async(saved[0], PASSWORD))["apps"][0]["name"] == "gThumb"
+    creds.delete_secret("provider", "Fake")
+    restored = await engine.backups.restore(saved[0], PASSWORD)
+    assert [a["name"] for a in restored["apps"]] == ["gThumb"] and not restored["warnings"]
+    assert creds.get_secret("provider", "Fake") == "sk-test"                   # the API key, back from the share
+    # a folder that can: 0600, as before, and nothing to say
+    out = await engine.backups.backup(PASSWORD)
+    assert (os.stat(out["path"]).st_mode & 0o777) == 0o600 and "note" not in out
+    assert "note" not in engine.backups.view()["last"]
+
+
+async def test_a_folder_that_takes_the_permission_without_making_it_is_said_too(env, tmp_path, monkeypatch):
+    """A FAT USB drive takes the chmod and leaves the file as its mount says (0644): the backup was kept, said by
+    nothing, readable by everyone on the computer."""
+    engine, _, _ = env
+    an_app()
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    engine.cfg.settings.backup_dir = str(usb)
+    monkeypatch.setattr(os, "fchmod", lambda fd, mode: None)
+    was = os.umask(0o022)
+    try:
+        out = await engine.backups.backup(PASSWORD)
+    finally:
+        os.umask(was)
+    assert (os.stat(out["path"]).st_mode & 0o777) == 0o644 and out["note"] == backup.NOT_PRIVATE
+
+
+async def test_only_a_refusal_of_the_permission_is_taken_not_any_error(env, tmp_path, monkeypatch):
+    """Any other error of the folder at the chmod (an input/output error: a share that dropped) is the folder's: the
+    backup fails, and nothing of it is left there."""
+    import errno
+    engine, _, _ = env
+    an_app()
+    share = tmp_path / "share"
+    share.mkdir()
+    engine.cfg.settings.backup_dir = str(share)
+
+    def failed(fd, mode):
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+    monkeypatch.setattr(os, "fchmod", failed)
+    with pytest.raises(OSError) as e:
+        await engine.backups.backup(PASSWORD)
+    assert e.value.errno == errno.EIO and list(share.iterdir()) == []
+    assert "Input/output error" in engine.backups.state()["error"]["text"]
+
+
+async def test_what_is_written_unencrypted_is_still_this_users_alone_or_not_written(env, tmp_path, monkeypatch):
+    """Only the backup, encrypted, is kept where it can't be made private. A restore unpacks it unencrypted (the API
+    key among it): with the permissions refused, it is refused too, and nothing here changes."""
+    import errno
+    engine, _, _ = env
+    an_app()
+    share = tmp_path / "share"
+    share.mkdir()
+    engine.cfg.settings.backup_dir = str(share)
+    before = apps.load("gthumb")
+
+    def refused(*a, **k):
         raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP))
     monkeypatch.setattr(os, "fchmod", refused)
-    with pytest.raises(backup.BackupError, match="doesn't let DA Vibe Manager make the backup private to you") as e:
-        await engine.backups.backup(PASSWORD)
-    assert isinstance(e.value, UserError) and "nothing was written" in str(e.value)
-    assert list(gvfs.iterdir()) == []
-    monkeypatch.setattr(os, "fchmod", real)
-    out = await engine.backups.backup(PASSWORD)           # a folder that can: as before, 0600
-    assert (os.stat(out["path"]).st_mode & 0o777) == 0o600
+    monkeypatch.setattr(os, "chmod", refused)
+    out = await engine.backups.backup(PASSWORD)                 # encrypted: kept
+    assert out["note"] == backup.NOT_PRIVATE
+    with pytest.raises(OSError) as e:
+        await engine.backups.restore(pathlib.Path(out["path"]), PASSWORD)
+    assert e.value.errno == errno.EOPNOTSUPP
+    assert apps.load("gthumb") == before and engine.backups.running is None
+    assert not list(config.data_dir().parent.glob(f"{config.data_dir().name}.restoring-*"))      # nothing unpacked kept

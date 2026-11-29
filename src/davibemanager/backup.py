@@ -32,6 +32,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tarfile
 import tempfile
 import time
@@ -258,10 +259,10 @@ def _add_tree(tar: tarfile.TarFile, src: Path, arc: str) -> None:
 
 
 def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path | None,
-                 progress: folders.Progress | None = None) -> dict:
-    """The backup file at dest (written whole, then put in place). Returns its manifest. `progress` is told of
-    each piece written, and once it was let go (folders.on_a_thread: the folder stopped answering) the file isn't
-    put in place."""
+                 progress: folders.Progress | None = None) -> tuple[dict, bool]:
+    """The backup file at dest (written whole, then put in place). Returns its manifest, and whether the file is
+    readable by this user alone (_made_private). `progress` is told of each piece written, and once it was let go
+    (folders.on_a_thread: the folder stopped answering) the file isn't put in place."""
     data = config.data_dir()
     all_apps = apps.list_all()
     builds = kept_builds(all_apps)
@@ -280,16 +281,7 @@ def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path |
     part = dest.with_name(dest.name + ".part")
     try:
         with open(part, "wb") as f:
-            try:
-                os.fchmod(f.fileno(), 0o600)
-            except OSError as e:
-                if e.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
-                    raise
-                # a folder whose files can't be made this user's alone (a desktop's gvfs share: Operation not
-                # supported). Until Nov 2026 the window got a bare "[Errno 95]" (and the API a 500)
-                raise BackupError(f"The backup folder {dest.parent} doesn't let DA Vibe Manager make the backup private "
-                                  "to you (readable by you alone), so nothing was written. Choose another backup folder "
-                                  "in Settings.") from None
+            private = _made_private(f)          # before a byte of it is written
             sealed = Sealed(f, password, {"created": manifest["created"], "app_version": __version__}, progress)
             with tarfile.open(fileobj=sealed, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                 def blob(name: str, text: bytes) -> None:
@@ -312,7 +304,32 @@ def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path |
     except BaseException:
         part.unlink(missing_ok=True)
         raise
-    return manifest
+    return manifest, private
+
+
+# what a folder that can't make a file readable by its owner alone answers fchmod with (a desktop's gvfs share:
+# Operation not supported; EPERM where it isn't allowed to): any other error is the folder's, and fails the backup
+REFUSED = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP})
+# said where a backup was saved that couldn't be made readable by the user alone
+NOT_PRIVATE = ("This folder doesn't let DA Vibe Manager make the backup readable by you alone, so others who can open "
+               "the folder can copy it. It's locked with your password: nobody can open it without that.")
+
+
+def _made_private(f: BinaryIO) -> bool:
+    """The backup's file made readable by this user alone (0600), wherever the folder allows it: whether it is. A
+    folder that refuses (REFUSED), or takes the change without making it (a FAT USB drive), keeps it all the same: a
+    backup is encrypted, from the first byte after its header, with a key of at least MIN_PASSWORD characters
+    stretched by scrypt (n 2^17), and is safe to keep where others can read it. Until Nov 2026 a backup into a gvfs
+    share always failed ("[Errno 95] Operation not supported"). Only the backup: what the app writes unencrypted (its
+    own files: config.write_private; what a restore unpacks: read_backup) is made this user's alone as before, and a
+    refusal there fails it."""
+    try:
+        os.fchmod(f.fileno(), 0o600)
+    except OSError as e:
+        if e.errno not in REFUSED:
+            raise
+        return False
+    return stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o077 == 0
 
 
 def _safe(member: tarfile.TarInfo) -> str | None:
@@ -609,13 +626,14 @@ class Backups:
                     # the folder looked at, the file written and put in place, the oldest automatic ones pruned:
                     # on a thread of its own, let go once the folder hasn't answered for folders.SHARE_SECONDS
                     try:
-                        dest, manifest, size = await folders.on_a_thread(
+                        dest, manifest, size, private = await folders.on_a_thread(
                             _write_into, folder, auto, password, self.e.cfg, sessions,
                             max(1, int(self.e.cfg.settings.backup_keep or 5)), what=f"The backup folder {folder}")
                     except folders.Stalled as stalled:
                         raise BackupError(str(stalled)) from None
                 last = {"at": time.time(), "path": str(dest), "size": size, "auto": auto,
-                        "apps": len(manifest["apps"]), "marker": self.marker()}
+                        "apps": len(manifest["apps"]), "marker": self.marker(),
+                        **({} if private else {"note": NOT_PRIVATE})}       # (the window says it)
                 self._save_state(last=last, error=None)
                 self.e.log("backup", path=str(dest), size=last["size"], apps=last["apps"], auto=auto)
                 return {**last, "manifest": manifest}
@@ -792,9 +810,9 @@ class Backups:
 
 
 def _write_into(folder: Path, auto: bool, password: str, cfg: config.Config, sessions: Path | None, keep: int,
-                progress: folders.Progress) -> tuple[Path, dict, int]:
-    """A backup made in `folder` (Backups.backup, on a thread of its own): (the file, its manifest, its size). The
-    oldest automatic ones past `keep` are deleted after an automatic one."""
+                progress: folders.Progress) -> tuple[Path, dict, int, bool]:
+    """A backup made in `folder` (Backups.backup, on a thread of its own): (the file, its manifest, its size, whether
+    it is readable by this user alone). The oldest automatic ones past `keep` are deleted after an automatic one."""
     if not folder.is_dir():
         if auto:
             raise BackupError(f"The backup folder {folder} isn't there (a drive that isn't plugged in?).")
@@ -805,7 +823,7 @@ def _write_into(folder: Path, auto: bool, password: str, cfg: config.Config, ses
     while dest.exists() and n < 1000:       # two in the same second
         dest, n = folder / f"{stem}-{n}{SUFFIX}", n + 1
     progress.beat()
-    manifest = write_backup(dest, password, cfg, sessions, progress)
+    manifest, private = write_backup(dest, password, cfg, sessions, progress)
     size = dest.stat().st_size
     progress.beat()
     if auto:
@@ -814,7 +832,7 @@ def _write_into(folder: Path, auto: bool, password: str, cfg: config.Config, ses
         for p in autos[:-keep]:
             progress.beat()
             p.unlink(missing_ok=True)
-    return dest, manifest, size
+    return dest, manifest, size, private
 
 
 def _unpack(path: Path, password: str, work: Path, progress: folders.Progress) -> dict:

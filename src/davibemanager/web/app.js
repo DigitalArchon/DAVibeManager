@@ -2365,7 +2365,8 @@ async function backupNow() {
   const b = S.state.backups || {};
   const run = async (body) => {
     const out = await api("POST", "/api/backups", body);
-    toast(`Backed up: ${fmtBytes(out.size)}, in ${b.folder}.`, "ok", 8000);
+    // (a folder that can't make it readable by the user alone, a desktop's network share: kept, and said)
+    toast(`Backed up: ${fmtBytes(out.size)}, in ${b.folder}.${out.note ? ` ${out.note}` : ""}`, "ok", out.note ? 15000 : 8000);
   };
   if (b.has_password) return guarded(() => run({}));
   const fields = passwordFields(true);
@@ -2463,6 +2464,7 @@ function backupSettings(s, save) {
     h("div", { class: "small muted" }, "Your apps exist only here and in the sandbox. A backup holds everything needed to restore them on this computer or another one: your apps and their changes, the installed version of each, your chats, settings and API key, locked with your password."),
     b.running ? h("div", { class: "small row" }, h("span", { class: "spinner" }), b.running.what === "restore" ? "Restoring…" : "Backing up…")
       : h("div", { class: "small" }, last),
+    !b.running && b.last?.note && b.last.path?.startsWith(`${b.folder}/`) ? h("div", { class: "small muted" }, b.last.note) : null,
     b.error ? h("div", { class: "warnbox small" }, `The last ${b.error.auto ? "automatic " : ""}backup failed: ${b.error.text}`) : null,
     b.unreachable ? h("div", { class: "warnbox small" }, UNREACHABLE_BACKUPS) : null,
     h("div", { class: "actions" },

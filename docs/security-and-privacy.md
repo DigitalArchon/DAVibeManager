@@ -330,7 +330,11 @@ then fetches from your distribution's own servers, as it always does.
   shown or logged, the user name and password are left out.
 - **Your backup password**, when backups are made automatically, is kept in your keyring too.
   Backups are locked with it (scrypt and AES-256-GCM); they hold your API key, so keep the password
-  safe.
+  safe. A backup is readable by you alone wherever its folder allows that; one that doesn't (a
+  desktop's network share, which refuses the permission, or a FAT USB drive, which ignores it)
+  keeps it all the same, and Settings says so, since only the password protects it there. Nothing
+  unencrypted is kept that way: the app's own files, and what a restore unpacks, are readable by
+  you alone.
 - **Sync's keys** (this computer's own, and your group's secret) are in files only you can read,
   in the app's settings folder ([below](#what-is-kept-on-this-computer)). They are never in a backup.
 
