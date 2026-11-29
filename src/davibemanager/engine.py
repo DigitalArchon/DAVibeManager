@@ -378,11 +378,23 @@ class Engine:
         deadline = time.monotonic() + for_up_to
         while time.monotonic() < deadline:
             await asyncio.sleep(every)
+            # asked off the loop (creds: within its limit), as it is now, whatever a redraw found lately
+            await asyncio.to_thread(self._ask_keyring_again)
             if not self.keyring_wait:
                 break
         self.retry_keyring()
 
+    def _ask_keyring_again(self) -> None:
+        """The assistant's key read from the keyring now (a worker thread's: creds holds it to its limit)."""
+        prov = self.cfg.provider(self.cfg.settings.builder_provider)
+        if prov is not None:
+            try:
+                creds.get_secret("provider", prov.name, again=True)
+            except creds.KeyringUnavailable:
+                pass
+
     def retry_keyring(self) -> None:
+        creds.retry()                   # the user unlocked it, or the wait for it ended: asked again now
         app_log("keyring_ready" if self.ready else "keyring_still_waiting")
         # an address's password, put back from the keyring (or moved there out of config.toml) now it opens
         if config_mod.take_passwords(self.cfg):

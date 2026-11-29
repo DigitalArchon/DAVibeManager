@@ -265,3 +265,158 @@ async def test_a_held_keys_way_out_through_the_window_does_what_its_words_say(en
     prov = engine.cfg.provider("NanoGPT")
     assert (prov.base_url, prov.builder_url) == (NANOGPT_BASE_URL, NANOGPT_BASE_URL) and key_problem_for(prov) is None
     assert engine.cfg.settings.builder_provider == "NanoGPT" and "key_held" not in engine.snapshot()["assistant"]
+
+
+# --- a keyring that doesn't answer is a locked one (the never-freeze rule, Nov 2026) -------------------------
+
+import threading
+import time
+
+from davibemanager import config
+
+
+class Hanging(MemoryKeyring):
+    """A keyring waiting for its password with nobody there to give it: every call waits until `answer` is set
+    (as the Secret Service's prompt does, for good on a desktop that shows none)."""
+
+    def __init__(self):
+        super().__init__()
+        self.answer = threading.Event()
+        self.asked = []
+
+    def get_password(self, service, username):
+        self.asked.append(("get", username))
+        self.answer.wait(30)
+        return super().get_password(service, username)
+
+    def set_password(self, service, username, password):
+        self.asked.append(("set", username))
+        self.answer.wait(30)
+        super().set_password(service, username, password)
+
+
+@pytest.fixture
+def hanging(monkeypatch):
+    backend = Hanging()
+    keyring.set_keyring(backend)
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 0.3)
+    creds.forget()
+    yield backend
+    backend.answer.set()                       # whatever still waits on it ends with the test
+    creds.forget()
+
+
+def _timed(fn, *args, **kwargs):
+    start = time.monotonic()
+    try:
+        return fn(*args, **kwargs), time.monotonic() - start
+    except Exception as e:  # noqa: BLE001 - the test looks at it
+        return e, time.monotonic() - start
+
+
+def test_a_keyring_that_doesnt_answer_fails_in_its_time_and_the_next_call_at_once(hanging):
+    """Until Nov 2026 a read waited for the keyring's answer for as long as it took: before the window appeared, and
+    on the event loop the window, the gateway and every podman call share."""
+    hanging.store[(creds.SERVICE, "provider:NanoGPT")] = "sk-1"
+    first, took = _timed(creds.get_secret, "provider", "NanoGPT")
+    assert isinstance(first, creds.NotAnswering) and isinstance(first, creds.KeyringUnavailable)
+    assert took < 1.5
+    second, took = _timed(creds.get_secret, "provider", "Other")      # the first still waits: this one doesn't
+    assert isinstance(second, creds.NotAnswering) and took < 0.1
+    assert hanging.asked == [("get", "provider:NanoGPT")]
+    hanging.answer.set()                       # the password given: the stuck call ends
+    deadline = time.monotonic() + 5
+    while creds._asker is not None and creds._asker.current is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    # its late answer isn't used; the keyring is asked again, and answers
+    assert ("provider", "NanoGPT") not in creds._known
+    assert creds.get_secret("provider", "NanoGPT", again=True) == "sk-1"
+
+
+def test_a_call_given_up_before_it_began_is_never_made_late(hanging):
+    """A key the user was told wasn't saved mustn't be saved once the keyring answers after all."""
+    stuck = threading.Thread(target=lambda: _timed(creds.get_secret, "provider", "A"))
+    stuck.start()
+    time.sleep(0.05)                           # the first call is being made, and waits
+    out, _ = _timed(creds.set_secret, "provider", "B", "sk-b")      # queued behind it, then given up
+    assert isinstance(out, creds.NotAnswering)
+    stuck.join(5)
+    hanging.answer.set()
+    time.sleep(0.3)
+    assert (creds.SERVICE, "provider:B") not in hanging.store
+    assert ("set", "provider:B") not in hanging.asked
+
+
+def test_a_read_that_failed_isnt_asked_again_at_every_redraw(memory_keyring, monkeypatch):
+    """A redraw reads every key: a keyring that refuses was asked once for each, every time."""
+    asked = []
+
+    def refuse(*a):
+        asked.append(a)
+        raise RuntimeError("Failed to unlock the collection!")
+    monkeypatch.setattr(memory_keyring, "get_password", refuse)
+    for _ in range(5):
+        with pytest.raises(creds.KeyringUnavailable, match="unlock"):
+            creds.get_secret("provider", "NanoGPT")
+    assert len(asked) == 1
+    monkeypatch.setattr(creds, "FAILED_SECONDS", 0)                 # a few seconds on: asked again
+    with pytest.raises(creds.KeyringUnavailable):
+        creds.get_secret("provider", "NanoGPT")
+    assert len(asked) == 2
+    creds.retry()                                                   # Retry: at once
+    monkeypatch.setattr(creds, "FAILED_SECONDS", 60)
+    with pytest.raises(creds.KeyringUnavailable):
+        creds.get_secret("provider", "NanoGPT")
+    assert len(asked) == 3
+
+
+def test_asking_whether_there_is_a_keyring_has_a_limit_too(monkeypatch):
+    """Asking a Secret Service backend its priority asks D-Bus whether the service runs, at every redraw."""
+    gate = threading.Event()
+
+    class Slow(MemoryKeyring):
+        @property
+        def priority(self):
+            gate.wait(30)
+            return 1
+    keyring.set_keyring(Slow())
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 0.3)
+    creds.forget()
+    try:
+        said, took = _timed(creds.backend_error)
+        assert "didn't answer" in said and took < 1.5
+        again, took = _timed(creds.backend_error)                     # said again, not asked again
+        assert again == said and took < 0.1
+    finally:
+        gate.set()
+        creds.forget()
+
+
+def test_the_addresses_passwords_are_read_before_the_window_within_the_limit(hanging):
+    """app.main reads them before the window and the tray appear: one keyring wait at most, not one per address."""
+    cfg = config.Config(providers=[config.Provider(f"P{i}", f"https://p{i}.example/v1",
+                                                   builder_url=f"https://p{i}.example/anthropic") for i in range(4)])
+    out, took = _timed(config.take_passwords, cfg)
+    assert out is False and took < 1.0
+
+
+async def test_the_window_is_drawn_while_the_keyring_waits_for_its_password(env, monkeypatch):
+    """The window's state reads every key, the backups' password and whether there is a keyring, on the event loop."""
+    engine, _, _ = env
+    backend = Hanging()
+    keyring.set_keyring(backend)
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 0.3)
+    creds.forget()
+    done: dict = {}
+    try:
+        worker = threading.Thread(target=lambda: done.setdefault("first", _timed(engine.snapshot)), daemon=True)
+        worker.start()
+        worker.join(5)
+        assert "first" in done, "the state waited on the keyring"
+        snap, took = done["first"]
+        assert took < 1.5 and not snap["ready"] and "didn't answer" in snap["keyring_wait"]
+        snap, took = _timed(engine.snapshot)
+        assert took < 0.2
+    finally:
+        backend.answer.set()
+        creds.forget()

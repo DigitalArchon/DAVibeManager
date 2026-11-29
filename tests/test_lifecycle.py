@@ -25,7 +25,8 @@ def test_a_key_that_cant_be_read_is_not_a_key_that_isnt_there(memory_keyring, mo
     with pytest.raises(creds.KeyringUnavailable, match="unlock"):
         creds.get_secret("provider", "NanoGPT")
     monkeypatch.undo()
-    assert creds.get_secret("provider", "NanoGPT") is None          # a read that failed isn't kept
+    # a read that failed isn't kept as "none": asked again (at once when asked to; else a few seconds on)
+    assert creds.get_secret("provider", "NanoGPT", again=True) is None
 
 
 def test_a_key_once_read_doesnt_ask_the_keyring_again(memory_keyring, monkeypatch):
