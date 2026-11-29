@@ -7,6 +7,9 @@ AppRun sets for DA Vibe Manager itself (see _set_by_apprun)."""
 from __future__ import annotations
 
 import os
+import shlex
+import shutil
+import subprocess
 import threading
 
 # where the system keeps its GObject introspection typelibs (Fedora, Debian/Ubuntu, Arch)
@@ -57,13 +60,52 @@ def _set(values: dict[str, str | None]) -> None:
             os.environ[name] = value
 
 
+def _launch(argv: list[str]) -> bool:
+    """`argv` started on its own, given the environment as it was (host_env), and never waited for: whether it
+    could be started."""
+    try:
+        subprocess.Popen(argv, env=host_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        return False
+    return True
+
+
+def _browsers(url: str) -> list[list[str]]:
+    """What opens `url` in the user's browser without waiting on anything: each of BROWSER's commands (as webbrowser
+    reads it: %s for the address, else it goes last), then xdg-open, as the environment was."""
+    env = host_env()
+    found = []
+    for entry in (env.get("BROWSER") or "").split(os.pathsep):
+        try:
+            parts = shlex.split(entry)
+        except ValueError:
+            continue
+        if parts and shutil.which(parts[0], path=env.get("PATH")):
+            found.append([a.replace("%s", url) for a in parts] if any("%s" in a for a in parts) else [*parts, url])
+    opener = shutil.which("xdg-open", path=env.get("PATH"))
+    if opener:
+        found.append([opener, url])
+    return found
+
+
 def open_url(url: str, new: int = 0, autoraise: bool = True) -> bool:
-    """webbrowser.open, the browser it starts given the environment as it was before this app changed it for
-    itself (set_for_self: GTK_USE_PORTAL=0, which the portal's refusal of an undumpable process asks for, and
+    """The user's browser on `url`, given the environment as it was before this app changed it for itself
+    (set_for_self: GTK_USE_PORTAL=0, which the portal's refusal of an undumpable process asks for, and
     GI_TYPELIB_PATH): webbrowser hands a browser the process's own environment, so it opened its file dialogs
-    without the portal the desktop asked for, wherever the window's links were opened (the cross-app
-    standard, Nov 2026). Put back for the call alone, under a lock, and set again after: GTK reads
-    GTK_USE_PORTAL once, when it first needs a dialog."""
+    without the portal the desktop asked for, wherever the window's links were opened (the cross-app standard,
+    Nov 2026).
+
+    It is started on its own (BROWSER's command, else xdg-open: _browsers), never waited for. webbrowser's first
+    use asks `xdg-settings get default-web-browser` for the default browser with no time limit, and waits up to
+    five seconds for some browsers to answer, on the thread that opened the link: the window's, which froze with
+    it until Nov 2026. Only where neither is there is it webbrowser.open, the environment put back for the call
+    alone, under a lock, and set again after (GTK reads GTK_USE_PORTAL once, when it first needs a dialog); there
+    is no xdg-settings to wait on there either (it comes with xdg-open)."""
+    if not str(url).startswith("-"):            # (never an option of the program's)
+        for argv in _browsers(str(url)):
+            if _launch(argv):
+                return True
     import webbrowser
 
     real = webbrowser.open if webbrowser.open is not open_url else _REAL_OPEN

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from davibemanager import hostenv, hostrun
+from davibemanager.hostenv import _launch as REAL_LAUNCH     # before conftest stands in for it
 from davibemanager.hostenv import host_env
 
 APPRUN = Path(__file__).resolve().parents[1] / "packaging" / "appimage" / "AppRun"
@@ -136,3 +137,51 @@ async def test_a_command_the_assistant_runs_gets_none_of_it(appimage):
     res = await hostrun.run('echo "cert=[${SSL_CERT_FILE:-}] requests=[${REQUESTS_CA_BUNDLE:-}] appdir=[${APPDIR:-}]"',
                             as_root=False, timeout=10)
     assert res.output.strip() == "cert=[] requests=[] appdir=[]"
+
+
+
+def test_a_link_opens_without_waiting_on_anything(monkeypatch, tmp_path):
+    """webbrowser's first use asked `xdg-settings get default-web-browser` with no time limit (and waited up to five
+    seconds for some browsers), on the thread that opened the link: the window's. A link is opened by xdg-open (or
+    BROWSER's command) now, started on its own and never waited for, with the environment as it was."""
+    import threading
+    import time
+    import webbrowser
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "xdg-settings").write_text("#!/bin/sh\nsleep 5\n")            # a desktop that doesn't answer
+    (bin_dir / "xdg-open").write_text(f'#!/bin/sh\nprintf "%s %s" "$1" "$GTK_USE_PORTAL" > {tmp_path}/opened\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv("DISPLAY", ":99")
+    monkeypatch.delenv("BROWSER", raising=False)
+    monkeypatch.setattr(webbrowser, "_tryorder", None)
+    monkeypatch.setattr(webbrowser, "_browsers", {})
+    monkeypatch.setattr(hostenv, "_launch", REAL_LAUNCH)          # conftest's starts nothing
+    monkeypatch.setattr(hostenv, "ORIGINAL", {})
+    monkeypatch.setenv("GTK_USE_PORTAL", "1")
+    hostenv.set_for_self("GTK_USE_PORTAL", "0")
+    done = threading.Event()
+    threading.Thread(target=lambda: (hostenv.open_url("https://example.org/a"), done.set()), daemon=True).start()
+    assert done.wait(2), "the link waited on the desktop"
+    deadline = time.monotonic() + 3
+    while not (tmp_path / "opened").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.1)
+    assert (tmp_path / "opened").read_text() == "https://example.org/a 1"
+    hostenv.put_back("GTK_USE_PORTAL")
+
+
+def test_browsers_command_comes_first_as_webbrowser_reads_it(monkeypatch, tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("mybrowser", "xdg-open"):
+        (bin_dir / name).write_text("#!/bin/sh\n")
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr(hostenv, "ORIGINAL", {})
+    monkeypatch.setenv("BROWSER", "nothere:mybrowser --new %s")
+    assert hostenv._browsers("https://x.org/") == [["mybrowser", "--new", "https://x.org/"],
+                                                   [str(bin_dir / "xdg-open"), "https://x.org/"]]
