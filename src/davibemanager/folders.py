@@ -1,0 +1,189 @@
+"""The folders the user chooses for the app's files (the backups' folder, often a USB drive or a network share;
+where apps are installed; Downloads, where a shared app or an AppImage is saved), looked at without anything
+waiting on one that has gone.
+
+A share that has gone (a NAS switched off, a drive pulled out, a VPN that dropped) doesn't fail what asks it:
+the call waits in the kernel, for minutes or for good, and a thread waiting there can't be ended, nor can the
+process it is in end until it returns. A share that is there answers in a fraction of a second, so one that
+hasn't in SHARE_SECONDS is taken for gone (the never-freeze rule, Nov 2026):
+
+- a quick look (is it there, what is in it, make it, where it really is) is asked by a Python of its own
+  (`look`), killed when it hasn't answered in time and not waited for after (procs.END_SECONDS);
+- what reads or writes there for a while (a backup made or restored, a file saved) runs on a thread of its own
+  that says how it is getting on (`Progress.beat`), and once it hasn't for SHARE_SECONDS it is let go
+  (`on_a_thread`): its caller carries on, told so (Stalled), and the thread's next beat ends it, nothing it
+  does after that used (DA Media Browser's core/disk.py, Nov 2026)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import threading
+import time
+from typing import Callable
+
+from . import procs
+
+SHARE_SECONDS = 10.0
+
+
+class Stalled(OSError):
+    """A folder didn't answer within SHARE_SECONDS: taken for gone."""
+
+    def __init__(self, what: str, seconds: float = SHARE_SECONDS):
+        super().__init__(f"{what} didn't answer within {seconds:g} seconds, so it was left: a drive or network share "
+                         "that has gone, or isn't connected?")
+
+
+class LetGo(Exception):
+    """Raised in work that was let go (Progress.beat): nobody waits for it any more."""
+
+
+class Progress:
+    """How work on a thread of its own is getting on: `beat` as it goes, which raises LetGo once it was let go."""
+
+    def __init__(self) -> None:
+        self.at = time.monotonic()
+        self.let_go = False
+
+    def beat(self) -> None:
+        if self.let_go:
+            raise LetGo()
+        self.at = time.monotonic()
+
+
+async def on_a_thread(fn: Callable, *args, what: str, stall: float | None = None):
+    """fn(*args, progress) on a thread of its own (a daemon: nothing waits for it at exit), and what it returns or
+    raises. Once `progress` hasn't been beaten for `stall` seconds (SHARE_SECONDS), it is let go: Stalled, saying
+    `what` didn't answer. Cancelled, it is let go too."""
+    stall = SHARE_SECONDS if stall is None else stall
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future = loop.create_future()
+    progress = Progress()
+
+    def hand(ok: bool, value) -> None:
+        if not done.done():
+            (done.set_result if ok else done.set_exception)(value)
+
+    def work() -> None:
+        try:
+            ok, value = True, fn(*args, progress)
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            ok, value = False, e
+        try:
+            loop.call_soon_threadsafe(hand, ok, value)
+        except RuntimeError:
+            pass                    # the loop has closed: the app is quitting
+    threading.Thread(target=work, daemon=True, name="davibemanager-folder").start()
+    try:
+        while True:
+            finished, _ = await asyncio.wait({done}, timeout=min(1.0, stall / 4))
+            if finished:
+                return done.result()
+            if time.monotonic() - progress.at > stall:
+                progress.let_go = True
+                raise Stalled(what, stall)
+    except BaseException:
+        progress.let_go = True
+        raise
+
+
+async def look(script: str, *args: str, timeout: float | None = None):
+    """What `script` prints as JSON, run by a Python of its own with `args` (sys.argv[1:]): None when it didn't
+    answer within `timeout` (SHARE_SECONDS), or printed nothing that can be read."""
+    timeout = SHARE_SECONDS if timeout is None else timeout
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-S", "-X", "utf8", "-c", script, *args, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={})
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        await _end(proc)
+        return None
+    except BaseException:
+        await _end(proc)
+        raise
+    try:
+        return json.loads(out.decode("utf-8", "replace") or "null")
+    except ValueError:
+        return None
+
+
+async def _end(proc) -> None:
+    """A look killed, and waited for procs.END_SECONDS at most: one stuck in the kernel is left to go when it can."""
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        # its output closed here: a wait ends only once it is, and a program it started may hold it open
+        pipe = proc._transport.get_pipe_transport(1) if proc._transport else None
+        if pipe is not None:
+            pipe.close()
+        try:
+            await asyncio.wait_for(proc.wait(), procs.END_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+
+
+# what `look` is asked: each prints JSON
+LIST = r"""
+import json, os, re, sys
+folder, pattern = sys.argv[1], re.compile(sys.argv[2])
+found = []
+try:
+    with os.scandir(folder) as entries:
+        for e in entries:
+            if pattern.fullmatch(e.name) and e.is_file():
+                st = e.stat()
+                found.append([e.name, st.st_size, st.st_mtime])
+    print(json.dumps({"there": True, "files": found}))
+except OSError:
+    print(json.dumps({"there": False, "files": []}))
+"""
+
+MAKE = r"""
+import json, os, sys
+try:
+    os.makedirs(sys.argv[1], mode=0o700, exist_ok=True)
+    print(json.dumps({"ok": os.path.isdir(sys.argv[1])}))
+except OSError as e:
+    print(json.dumps({"ok": False, "error": e.strerror or str(e)}))
+"""
+
+REAL = r"""
+import json, os, sys
+print(json.dumps([os.path.realpath(p) for p in sys.argv[1:]]))
+"""
+
+IS_FILE = r"""
+import json, os, sys
+print(json.dumps(os.path.isfile(sys.argv[1])))
+"""
+
+
+async def real_paths(*paths: str, what: str = "That folder") -> list[str]:
+    """os.path.realpath of each, asked by a Python of its own: Stalled when it didn't answer in SHARE_SECONDS (a
+    link, or a folder on the way, on a share that has gone)."""
+    found = await look(REAL, *paths)
+    if not isinstance(found, list) or len(found) != len(paths):
+        raise Stalled(what)
+    return [str(p) for p in found]
+
+
+async def make(path: str, what: str = "The folder") -> None:
+    """The folder made (0700, its parents too) if it isn't there: Stalled when it didn't answer, OSError when it
+    couldn't be made."""
+    found = await look(MAKE, path)
+    if not isinstance(found, dict):
+        raise Stalled(what)
+    if not found.get("ok"):
+        raise OSError(f"{what} couldn't be made: {found.get('error') or 'it is not a folder'}")
+
+
+async def is_file(path: str, what: str = "That file") -> bool:
+    found = await look(IS_FILE, path)
+    if not isinstance(found, bool):
+        raise Stalled(what)
+    return found

@@ -42,7 +42,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 import tomli_w
 
-from . import __version__, apps, config, creds
+from . import __version__, apps, config, creds, folders
 from . import delivery as delivery_mod
 from .conversation import Conversation
 from .hostenv import host_env
@@ -98,8 +98,9 @@ def _aad(header: bytes, n: int, last: bool) -> bytes:
 class Sealed(io.RawIOBase):
     """Writes the backup file: what is written to it is encrypted, chunk by chunk."""
 
-    def __init__(self, f: BinaryIO, password: str, info: dict):
+    def __init__(self, f: BinaryIO, password: str, info: dict, progress: folders.Progress | None = None):
         self.f, self.salt, self.prefix = f, secrets.token_bytes(16), secrets.token_bytes(4)
+        self.progress = progress                # told of each piece written (folders.on_a_thread)
         self.header = json.dumps({"format": FORMAT, "kdf": "scrypt", **SCRYPT,
                                   "salt": base64.b64encode(self.salt).decode(), "nonce": base64.b64encode(self.prefix).decode(),
                                   "chunk": CHUNK, **info}, sort_keys=True).encode()
@@ -111,6 +112,8 @@ class Sealed(io.RawIOBase):
         return True
 
     def write(self, b) -> int:
+        if self.progress is not None:
+            self.progress.beat()
         self.buf += b
         while len(self.buf) > CHUNK:            # one is always held back: the last is sealed as the last
             self._seal(bytes(self.buf[:CHUNK]), False)
@@ -121,6 +124,8 @@ class Sealed(io.RawIOBase):
         ct = self.aes.encrypt(self.prefix + self.n.to_bytes(8, "big"), data, _aad(self.header, self.n, last))
         self.f.write(len(ct).to_bytes(4, "big") + ct)
         self.n += 1
+        if self.progress is not None:
+            self.progress.beat()
 
     def close(self) -> None:
         if not self.done:
@@ -161,8 +166,9 @@ def read_header(f: BinaryIO) -> tuple[bytes, dict]:
 class Opened(io.RawIOBase):
     """Reads the backup file: decrypts it chunk by chunk, checking each, and that none is missing."""
 
-    def __init__(self, f: BinaryIO, password: str):
+    def __init__(self, f: BinaryIO, password: str, progress: folders.Progress | None = None):
         self.f = f
+        self.progress = progress                # told of each piece read (folders.on_a_thread)
         self.header, self.info = read_header(f)
         self.aes = AESGCM(_key(password, base64.b64decode(self.info["salt"]), self.info))
         self.prefix = base64.b64decode(self.info["nonce"])
@@ -176,6 +182,8 @@ class Opened(io.RawIOBase):
             raise BackupError("That password doesn't open this backup.") from None
 
     def _read_chunk(self) -> bytes | None:
+        if self.progress is not None:
+            self.progress.beat()
         size = self.f.read(4)
         if not size:
             return None
@@ -248,8 +256,11 @@ def _add_tree(tar: tarfile.TarFile, src: Path, arc: str) -> None:
         _add_tree(tar, p, f"{arc}/{p.name}")
 
 
-def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path | None) -> dict:
-    """The backup file at dest (written whole, then put in place). Returns its manifest."""
+def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path | None,
+                 progress: folders.Progress | None = None) -> dict:
+    """The backup file at dest (written whole, then put in place). Returns its manifest. `progress` is told of
+    each piece written, and once it was let go (folders.on_a_thread: the folder stopped answering) the file isn't
+    put in place."""
     data = config.data_dir()
     all_apps = apps.list_all()
     builds = kept_builds(all_apps)
@@ -269,7 +280,7 @@ def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path |
     try:
         with open(part, "wb") as f:
             os.fchmod(f.fileno(), 0o600)
-            sealed = Sealed(f, password, {"created": manifest["created"], "app_version": __version__})
+            sealed = Sealed(f, password, {"created": manifest["created"], "app_version": __version__}, progress)
             with tarfile.open(fileobj=sealed, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                 def blob(name: str, text: bytes) -> None:
                     ti = tarfile.TarInfo(name)
@@ -285,6 +296,8 @@ def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path |
                 if sessions:
                     _add_tree(tar, sessions, "sessions")
             sealed.close()
+        if progress is not None:
+            progress.beat()                     # (let go meanwhile: never put in place)
         part.replace(dest)
     except BaseException:
         part.unlink(missing_ok=True)
@@ -303,11 +316,16 @@ def _safe(member: tarfile.TarInfo) -> str | None:
     return str(p)
 
 
-def read_backup(path: Path, password: str, into: Path | None = None) -> dict:
+def read_backup(path: Path, password: str, into: Path | None = None, progress: folders.Progress | None = None) -> dict:
     """The backup's manifest (checked with the password); with `into`, everything in it unpacked
-    there, plainly: only files and folders, only where the backup's layout has them."""
-    with open(path, "rb") as f:
-        opened = Opened(f, password)
+    there, plainly: only files and folders, only where the backup's layout has them. `progress` is told of
+    each piece read (folders.on_a_thread)."""
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        raise BackupError("That backup isn't there any more.") from None
+    with f:
+        opened = Opened(f, password, progress)
         with tarfile.open(fileobj=opened, mode="r|") as tar:
             manifest = None
             for m in tar:
@@ -397,12 +415,28 @@ def settle(unpacked: Path, current: config.Config) -> tuple[config.Config, dict]
 # ---------------------------------------------------------------- the app's side of it
 
 
+# what was found in the backup folder is looked for again, by the window's state, once it is this old
+FOUND_SECONDS = 30.0
+
+
 class Backups:
+    """The backups' side of the app. Its folder is often a USB drive or a network share, and nothing is asked of it
+    on the event loop (folders.py): what is in it is looked at by a Python of its own and kept (`found`, for the
+    window's every redraw), and a backup is written, or read to restore, on a thread of its own that is let go once
+    the folder hasn't answered for folders.SHARE_SECONDS. Until Nov 2026 every redraw listed the folder and read
+    three stats of each file on the loop, as did each automatic backup's look, its pruning, a restore's check that
+    the file was there and the Open the folder button; and a backup or restore waiting on a share that had gone held
+    the backups' lock, and the window's "Backing up…", for good."""
+
     def __init__(self, engine: "Engine"):
         self.e = engine
         self.running: dict | None = None        # {"what": "backup" | "restore", "since"}
         self._lock = asyncio.Lock()
         self._placing = asyncio.Lock()          # sessions put back into the sandbox, once at a time
+        self._found: list[dict] = []            # what the folder held when last looked at (newest first)
+        self._found_at: tuple[float, str] | None = None     # when, and which folder
+        self._unreachable = False               # the folder didn't answer at the last look
+        self._looking: asyncio.Task | None = None
 
     @staticmethod
     def state_path() -> Path:
@@ -445,20 +479,41 @@ class Backups:
         self.changed()
 
     def found(self) -> list[dict]:
-        """The backups in the backup folder, newest first."""
-        try:
-            files = [p for p in self.folder().iterdir() if NAME.fullmatch(p.name) and p.is_file()]
-        except OSError:
-            return []
-        files.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
-        return [{"name": p.name, "size": p.stat().st_size, "at": p.stat().st_mtime, "auto": "-auto-" in p.name}
-                for p in files[:30]]
+        """The backups in the backup folder, newest first, as they were when last looked at (look): never asked of
+        the folder here. Looked at again in the background once FOUND_SECONDS old, or another folder."""
+        folder = str(self.folder())
+        stale = self._found_at is None or self._found_at[1] != folder or time.monotonic() - self._found_at[0] > FOUND_SECONDS
+        if stale and (self._looking is None or self._looking.done()):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass                            # (no loop: nothing to look with)
+            else:
+                self._looking = self.e._spawn(self.look(tell=True))
+        return self._found if self._found_at and self._found_at[1] == folder else []
+
+    async def look(self, tell: bool = False) -> list[dict]:
+        """What the backup folder holds, asked by a Python of its own (folders.look): a folder that hasn't answered
+        within folders.SHARE_SECONDS holds nothing that can be had. `tell`: the window told when it changed."""
+        folder = str(self.folder())
+        found = await folders.look(folders.LIST, folder, NAME.pattern)
+        unreachable = not isinstance(found, dict)
+        files = sorted((f for f in (found or {}).get("files", []) if isinstance(f, list) and len(f) == 3
+                        and isinstance(f[0], str) and NAME.fullmatch(f[0])),
+                       key=lambda f: (f[2], f[0]), reverse=True) if not unreachable else []
+        now = [{"name": n, "size": size, "at": at, "auto": "-auto-" in n} for n, size, at in files[:30]]
+        changed = (now, unreachable) != (self._found, self._unreachable)
+        self._found, self._unreachable, self._found_at = now, unreachable, (time.monotonic(), folder)
+        if tell and changed:
+            self.changed()
+        return now
 
     def view(self) -> dict:
         s = self.e.cfg.settings
+        found = self.found()
         return {"folder": str(self.folder()), "auto": s.backup_auto, "keep": s.backup_keep, "has_password": self.has_password(),
                 "running": self.running, **{k: v for k, v in self.state().items() if k in ("last", "error")},
-                "found": self.found()}
+                "found": found, "unreachable": self._unreachable}
 
     def changed(self) -> None:
         self.e.emit("backups", backups=self.view())
@@ -535,20 +590,17 @@ class Backups:
             self.changed()
             try:
                 folder = self.folder()
-                if not folder.is_dir():
-                    if auto:
-                        raise BackupError(f"The backup folder {folder} isn't there (a drive that isn't plugged in?).")
-                    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-                stem = f"DAVibeManager-{'auto' if auto else 'backup'}-{time.strftime('%Y%m%d-%H%M%S')}"
-                dest, n = folder / f"{stem}{SUFFIX}", 2
-                while dest.exists() and n < 1000:       # two in the same second
-                    dest, n = folder / f"{stem}-{n}{SUFFIX}", n + 1
                 with tempfile.TemporaryDirectory(prefix="dvm-sessions-") as tmp:
                     sessions = await self._sessions(Path(tmp))
-                    manifest = await asyncio.to_thread(write_backup, dest, password, self.e.cfg, sessions)
-                if auto:
-                    self._prune(folder)
-                last = {"at": time.time(), "path": str(dest), "size": dest.stat().st_size, "auto": auto,
+                    # the folder looked at, the file written and put in place, the oldest automatic ones pruned:
+                    # on a thread of its own, let go once the folder hasn't answered for folders.SHARE_SECONDS
+                    try:
+                        dest, manifest, size = await folders.on_a_thread(
+                            _write_into, folder, auto, password, self.e.cfg, sessions,
+                            max(1, int(self.e.cfg.settings.backup_keep or 5)), what=f"The backup folder {folder}")
+                    except folders.Stalled as stalled:
+                        raise BackupError(str(stalled)) from None
+                last = {"at": time.time(), "path": str(dest), "size": size, "auto": auto,
                         "apps": len(manifest["apps"]), "marker": self.marker()}
                 self._save_state(last=last, error=None)
                 self.e.log("backup", path=str(dest), size=last["size"], apps=last["apps"], auto=auto)
@@ -561,13 +613,7 @@ class Backups:
             finally:
                 self.running = None
                 self.changed()
-
-    def _prune(self, folder: Path) -> None:
-        keep = max(1, int(self.e.cfg.settings.backup_keep or 5))
-        autos = sorted((p for p in folder.iterdir() if NAME.fullmatch(p.name) and "-auto-" in p.name),
-                       key=lambda p: (p.stat().st_mtime, p.name))
-        for p in autos[:-keep]:
-            p.unlink(missing_ok=True)
+                self._found_at = None           # what the folder holds now is looked at again
 
     @staticmethod
     def marker() -> float:
@@ -615,6 +661,14 @@ class Backups:
         """What a backup holds, checked with its password, without changing anything."""
         return read_backup(path, password)
 
+    async def peek_async(self, path: Path, password: str) -> dict:
+        """peek, on a thread of its own let go once the backup's folder hasn't answered for folders.SHARE_SECONDS."""
+        try:
+            return await folders.on_a_thread(lambda progress: read_backup(path, password, progress=progress),
+                                             what=f"The backup's folder {path.parent}")
+        except folders.Stalled as stalled:
+            raise BackupError(str(stalled)) from None
+
     async def restore(self, path: Path, password: str) -> dict:
         """Everything in the backup, in place of what is here (which is moved aside, not deleted)."""
         e = self.e
@@ -631,7 +685,12 @@ class Backups:
             work = data.with_name(f"{data.name}.restoring-{secrets.token_hex(4)}")
             aside, warnings, removed = "", [], False
             try:
-                manifest = await asyncio.to_thread(read_backup, path, password, work)
+                # on a thread of its own, let go once the backup's folder hasn't answered for folders.SHARE_SECONDS
+                try:
+                    manifest = await folders.on_a_thread(_unpack, path, password, work,
+                                                         what=f"The backup's folder {path.parent}")
+                except folders.Stalled as stalled:
+                    raise BackupError(str(stalled)) from None
                 cfg, keys = await asyncio.to_thread(settle, work, e.cfg)
                 # unpacking took a while: nothing may have started meanwhile (it would be cut off, its
                 # data swapped from under it)
@@ -716,6 +775,41 @@ class Backups:
         keep.mkdir(parents=True, exist_ok=True, mode=0o700)
         await self._sessions(keep)
         return {p.stem for p in keep.rglob("*.jsonl")}
+
+
+def _write_into(folder: Path, auto: bool, password: str, cfg: config.Config, sessions: Path | None, keep: int,
+                progress: folders.Progress) -> tuple[Path, dict, int]:
+    """A backup made in `folder` (Backups.backup, on a thread of its own): (the file, its manifest, its size). The
+    oldest automatic ones past `keep` are deleted after an automatic one."""
+    if not folder.is_dir():
+        if auto:
+            raise BackupError(f"The backup folder {folder} isn't there (a drive that isn't plugged in?).")
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    progress.beat()
+    stem = f"DAVibeManager-{'auto' if auto else 'backup'}-{time.strftime('%Y%m%d-%H%M%S')}"
+    dest, n = folder / f"{stem}{SUFFIX}", 2
+    while dest.exists() and n < 1000:       # two in the same second
+        dest, n = folder / f"{stem}-{n}{SUFFIX}", n + 1
+    progress.beat()
+    manifest = write_backup(dest, password, cfg, sessions, progress)
+    size = dest.stat().st_size
+    progress.beat()
+    if auto:
+        autos = sorted((p for p in folder.iterdir() if NAME.fullmatch(p.name) and "-auto-" in p.name),
+                       key=lambda p: (p.stat().st_mtime, p.name))
+        for p in autos[:-keep]:
+            progress.beat()
+            p.unlink(missing_ok=True)
+    return dest, manifest, size
+
+
+def _unpack(path: Path, password: str, work: Path, progress: folders.Progress) -> dict:
+    """read_backup into `work` (Backups.restore, on a thread of its own); let go, it takes what it unpacked away."""
+    try:
+        return read_backup(path, password, work, progress)
+    except folders.LetGo:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
 
 
 def check_password(password: str) -> None:

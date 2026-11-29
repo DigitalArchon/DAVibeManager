@@ -29,6 +29,7 @@ from starlette.datastructures import Headers
 from .. import backup as backup_mod
 from .. import config as config_mod
 from .. import delivery as delivery_mod
+from .. import folders
 from .. import share as share_mod
 from ..engine import MAX_ATTACHMENT, Engine, UserError
 from ..hostenv import host_env
@@ -330,7 +331,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/settings")
     async def save_settings(body: dict, e: Engine = Depends(auth)):
-        e.save_settings(body)
+        await e.save_settings_async(body)       # its folders asked off the loop, with a limit
         if any(k in body for k in ("container_memory", "container_cpus", "container_pids")):
             return {"ok": True, "limits": await e.apply_limits()}     # "now", or "next start"
         return {"ok": True}
@@ -566,22 +567,24 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     # ------------------------------------------------------------ backups
 
     def backup_file(e: Engine, body: dict) -> Path:
-        """The backup a request means: one in the backup folder (by name), or one the user uploaded."""
+        """The backup a request means: one in the backup folder (by name), or one the user uploaded. One in the
+        folder isn't looked at here, on the event loop (the folder may be a share that has gone): reading it says
+        whether it is there (backup.read_backup, on a thread of its own)."""
         name, file = str(body.get("name") or ""), str(body.get("file") or "")
         if name:
             if not backup_mod.NAME.fullmatch(name):
                 raise UserError("That isn't one of your backups.")
-            path = e.backups.folder() / name
-        elif re.fullmatch(r"[0-9a-f]{32}", file):
-            path = upload_dir() / f"restore-{file}{backup_mod.SUFFIX}"
-        else:
-            raise UserError("Which backup?")
-        if not path.is_file():
-            raise UserError("That backup isn't there any more.")
-        return path
+            return e.backups.folder() / name
+        if re.fullmatch(r"[0-9a-f]{32}", file):
+            path = upload_dir() / f"restore-{file}{backup_mod.SUFFIX}"      # in this user's cache, on this computer
+            if not path.is_file():
+                raise UserError("That backup isn't there any more.")
+            return path
+        raise UserError("Which backup?")
 
     @app.get("/api/backups")
     async def backups(e: Engine = Depends(auth)):
+        await e.backups.look()                  # what the folder holds now (folders.SHARE_SECONDS at most)
         return e.backups.view()
 
     @app.post("/api/backups")
@@ -601,7 +604,10 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     @app.post("/api/backups/open-folder")
     async def backups_folder(e: Engine = Depends(auth)):
         folder = e.backups.folder()
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            await folders.make(str(folder), what=f"The backup folder {folder}")     # asked off the loop, with a limit
+        except OSError as err:
+            raise UserError(str(err)) from None
         await asyncio.create_subprocess_exec("xdg-open", str(folder), env=host_env())
         return {"ok": True}
 
@@ -636,7 +642,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
 
     @app.post("/api/restore/peek")
     async def restore_peek(body: dict, e: Engine = Depends(auth)):
-        return await asyncio.to_thread(e.backups.peek, backup_file(e, body), str(body.get("password") or ""))
+        return await e.backups.peek_async(backup_file(e, body), str(body.get("password") or ""))
 
     @app.post("/api/restore")
     async def restore(body: dict, e: Engine = Depends(auth)):

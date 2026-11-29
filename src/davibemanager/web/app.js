@@ -2382,12 +2382,17 @@ function changePassword() {
 
 // restoring: a backup from the folder, or a file from elsewhere (another computer's); checked with its
 // password first, then put in place of what's here once the user says so
+// the backup folder didn't answer when it was last looked at (a share that has gone: nothing waits for it)
+const UNREACHABLE_BACKUPS = "Your backup folder isn't answering (a drive that isn't plugged in, or a network share that has gone?), so its backups can't be listed or made until it is.";
+
 function restoreBackup() {
   const found = (S.state.backups || {}).found || [];
+  const unreachable = (S.state.backups || {}).unreachable;
   let chosen = found.length ? { name: found[0].name } : null;
   const file = h("input", { type: "file", accept: ".dvmbackup" });
   const label = h("span", { class: "small muted" }, "");
   const list = h("div", { class: "pick-app" },
+    unreachable ? h("div", { class: "warnbox small" }, UNREACHABLE_BACKUPS) : null,
     found.length ? h("div", { class: "small muted" }, "From your backup folder:") : null,
     found.slice(0, 8).map((f, i) => h("label", { class: "radio" }, h("input", { type: "radio", name: "bk", checked: i === 0, onchange: () => { chosen = { name: f.name }; } }),
       h("div", {}, h("div", {}, `${fmtWhen(f.at)}${f.auto ? " (automatic)" : ""}`), h("div", { class: "small muted" }, fmtBytes(f.size))))),
@@ -2450,6 +2455,7 @@ function backupSettings(s, save) {
     b.running ? h("div", { class: "small row" }, h("span", { class: "spinner" }), b.running.what === "restore" ? "Restoring…" : "Backing up…")
       : h("div", { class: "small" }, last),
     b.error ? h("div", { class: "warnbox small" }, `The last ${b.error.auto ? "automatic " : ""}backup failed: ${b.error.text}`) : null,
+    b.unreachable ? h("div", { class: "warnbox small" }, UNREACHABLE_BACKUPS) : null,
     h("div", { class: "actions" },
       h("button", { class: "small primary", disabled: !!b.running, onclick: backupNow }, "Back up now"),
       h("button", { class: "small", disabled: !!b.running, onclick: restoreBackup }, "Restore…"),

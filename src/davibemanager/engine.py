@@ -32,6 +32,7 @@ from . import apps as apps_mod
 from . import config as config_mod
 from . import creds
 from . import delivery as delivery_mod
+from . import folders
 from . import hostrun
 from . import integrate as integrate_mod
 from . import launch
@@ -596,7 +597,33 @@ class Engine:
                                 f"with less, so it isn't saved. {rule}, at that level or higher {way}: "
                                 f"{privacy_mod.LEVEL_CHOICES[kept.level]}.")
 
-    def save_settings(self, data: dict) -> None:
+    # the settings that are a folder of the user's: where it really is is asked off the loop (save_settings_async)
+    FOLDER_SETTINGS = (("install_dir", "Where apps are installed"), ("backup_dir", "The backup folder"))
+
+    async def save_settings_async(self, data: dict) -> None:
+        """save_settings, for the window: where each folder it names really is (links followed) is asked first, by a
+        Python of its own, a share that hasn't answered within folders.SHARE_SECONDS taken for gone. Until Nov 2026
+        save_settings asked it on the event loop (Path.resolve, which waits on a share that has gone for good)."""
+        wanted = {}
+        for key, what in self.FOLDER_SETTINGS:
+            if key in data:
+                where = Path(os.path.expanduser(str(data[key]).strip() or "~"))
+                if where.is_absolute():
+                    wanted[str(where)] = what
+        real = {}
+        if wanted:
+            try:
+                found = await folders.real_paths(*wanted, what=" or ".join(dict.fromkeys(wanted.values())))
+            except folders.Stalled as e:
+                raise UserError(str(e)) from None
+            real = {k: Path(v) for k, v in zip(wanted, found)}
+        self.save_settings(data, real=real)
+
+    def save_settings(self, data: dict, real: dict[str, Path] | None = None) -> None:
+        """`real`: where each folder named really is, by its path (save_settings_async); one not in it is taken as
+        written, never looked at here."""
+        def really(where: Path) -> Path:
+            return (real or {}).get(str(where)) or Path(os.path.normpath(where))
         s = self.cfg.settings
         # checked first: a value that's refused must never stay in the settings the app runs with
         if "builder_model" in data and not str(data["builder_model"]).strip():
@@ -627,7 +654,7 @@ class Engine:
             where = Path(os.path.expanduser(folder)) if folder else None
             if where is None or not where.is_absolute():
                 raise UserError("Where apps are installed is a full path, such as ~/Applications.")
-            if where.resolve() == Path.home().resolve():
+            if really(where) == Path.home().resolve():
                 raise UserError("Apps go in a folder of their own, not straight in your home folder.")
             if "%" in folder:
                 raise UserError("Menus can't start a program from a folder with % in its name: choose another one.")
@@ -709,7 +736,7 @@ class Engine:
             where = Path(os.path.expanduser(folder or "~"))
             if not where.is_absolute():
                 raise UserError("The backup folder is a full path, such as ~/Backups or /media/you/USB.")
-            if where.resolve() == data_dir().resolve() or data_dir().resolve() in where.resolve().parents:
+            if really(where) == data_dir().resolve() or data_dir().resolve() in really(where).parents:
                 raise UserError("Backups can't go inside the app's own data folder: choose another one.")
             s.backup_dir = folder
         if "share_about" in data:

@@ -241,9 +241,9 @@ async def test_automatic_backups_go_to_the_folder_and_keep_the_newest(env, tmp_p
         engine.backups._save_state(last={"at": 0})
         await engine.backups.tick(now=1e10)
         made.append(engine.backups.state()["last"]["path"])
-    assert [f["name"] for f in engine.backups.found()] == [os.path.basename(p) for p in reversed(made[1:])]
+    assert [f["name"] for f in (await engine.backups.look())] == [os.path.basename(p) for p in reversed(made[1:])]
     await engine.backups.tick(now=engine.backups.state()["last"]["at"] + 3600)
-    assert len(engine.backups.found()) == 2                            # a week: not after an hour
+    assert len((await engine.backups.look())) == 2                            # a week: not after an hour
 
 
 async def test_after_each_change_a_backup_follows(env, tmp_path):
@@ -254,13 +254,13 @@ async def test_after_each_change_a_backup_follows(env, tmp_path):
     (tmp_path / "b").mkdir()
     an_app()
     await engine.backups.tick()
-    assert len(engine.backups.found()) == 1
+    assert len((await engine.backups.look())) == 1
     last = engine.backups.state()["last"]
     await engine.backups.tick(now=last["at"] + 3600)
-    assert len(engine.backups.found()) == 1                            # nothing changed since
+    assert len((await engine.backups.look())) == 1                            # nothing changed since
     apps.save(apps.load("gthumb"))                                     # a change after it
     await engine.backups.tick(now=time.time() + 3600)
-    assert len(engine.backups.found()) == 2
+    assert len((await engine.backups.look())) == 2
 
 
 def test_the_password_and_the_folder_are_checked(env):
@@ -371,3 +371,154 @@ async def test_a_stopped_sandboxs_chat_sessions_are_kept_from_its_volume(env, tm
     monkeypatch.setattr(podman, "run", REAL_RUN)
     kept = await engine.backups.keep_sessions()
     assert kept == {"s-1"}
+
+
+# --- a backup folder that stops answering (often a USB drive or a network share: the never-freeze rule) ----------
+
+import asyncio
+import pathlib
+import threading
+
+from davibemanager import folders
+
+
+def _hang_under(monkeypatch, folder, gate):
+    """Every look at `folder` (or in it) from this process waits until `gate` is set, as on a share that has gone."""
+    for name in ("iterdir", "is_dir", "is_file", "exists", "stat", "mkdir"):
+        real = getattr(pathlib.Path, name)
+
+        def hanging(self, *a, _real=real, **k):
+            if str(self).startswith(str(folder)):
+                gate.wait(10)
+            return _real(self, *a, **k)
+        monkeypatch.setattr(pathlib.Path, name, hanging)
+
+
+async def test_the_windows_state_doesnt_look_in_the_backup_folder(env, tmp_path, monkeypatch):
+    """Every redraw listed the backup folder and read three stats of each file there, on the event loop."""
+    engine, _, _ = env
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    (usb / "DAVibeManager-backup-20261101-101010.dvmbackup").write_bytes(b"x" * 10)
+    engine.cfg.settings.backup_dir = str(usb)
+    gate = threading.Event()
+    _hang_under(monkeypatch, usb, gate)
+    done: dict = {}
+    try:
+        worker = threading.Thread(target=lambda: done.setdefault("view", engine.backups.view()), daemon=True)
+        worker.start()
+        worker.join(3)
+        assert "view" in done, "the window's state waited on the backup folder"
+    finally:
+        gate.set()
+    found = await engine.backups.look()                 # asked by a Python of its own, which isn't held up
+    assert [f["name"] for f in found] == ["DAVibeManager-backup-20261101-101010.dvmbackup"]
+    assert engine.backups.view()["found"] == found and engine.backups.view()["unreachable"] is False
+
+
+async def test_a_backup_folder_that_doesnt_answer_holds_nothing_and_says_so(env, tmp_path, monkeypatch):
+    engine, _, _ = env
+    slow = tmp_path / "python"
+    slow.write_text("#!/bin/sh\nsleep 5\n")                 # the look, stuck on the share
+    slow.chmod(0o755)
+    monkeypatch.setattr(folders.sys, "executable", str(slow))
+    monkeypatch.setattr(folders, "SHARE_SECONDS", 0.3)
+    started = time.monotonic()
+    assert await engine.backups.look() == []
+    assert time.monotonic() - started < 2 and engine.backups.view()["unreachable"] is True
+    with pytest.raises(folders.Stalled):
+        await folders.make(str(tmp_path / "x"))
+
+
+async def test_a_backup_to_a_folder_that_stops_answering_is_let_go_and_nothing_of_it_kept(env, tmp_path, monkeypatch):
+    """A backup waiting on a share that had gone held the backups' lock, and the window's "Backing up…", for good;
+    and the file was put in place whenever the share answered again."""
+    engine, _, _ = env
+    an_app()
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    engine.cfg.settings.backup_dir = str(usb)
+    monkeypatch.setattr(folders, "SHARE_SECONDS", 0.5)
+    gate, real = threading.Event(), backup.Sealed._seal
+
+    def stuck(self, data, last):
+        gate.wait(10)                                       # the write waits on the share
+        return real(self, data, last)
+    monkeypatch.setattr(backup.Sealed, "_seal", stuck)
+    try:
+        started = time.monotonic()
+        with pytest.raises(backup.BackupError, match="didn't answer"):
+            await asyncio.wait_for(engine.backups.backup(PASSWORD), 5)
+        assert time.monotonic() - started < 3
+        assert engine.backups.running is None and not engine.backups._lock.locked()
+        assert "didn't answer" in engine.backups.state()["error"]["text"]
+    finally:
+        gate.set()                                          # the share answers again, too late
+    await asyncio.sleep(0.5)
+    assert list(usb.iterdir()) == []                        # nothing put in place, nothing left behind
+
+
+async def test_a_restore_from_a_folder_that_stops_answering_is_let_go_and_changes_nothing(env, tmp_path, monkeypatch):
+    engine, _, _ = env
+    an_app()
+    dest, _ = make(tmp_path, engine.cfg)
+    before = apps.load("gthumb")
+    monkeypatch.setattr(folders, "SHARE_SECONDS", 0.5)
+    gate, real = threading.Event(), backup.Opened._read_chunk
+
+    def stuck(self):
+        gate.wait(10)
+        return real(self)
+    monkeypatch.setattr(backup.Opened, "_read_chunk", stuck)
+    try:
+        for attempt in (engine.backups.peek_async(dest, PASSWORD), engine.backups.restore(dest, PASSWORD)):
+            started = time.monotonic()
+            with pytest.raises(backup.BackupError, match="didn't answer"):
+                await asyncio.wait_for(attempt, 5)
+            assert time.monotonic() - started < 3
+        assert engine.backups.running is None and not engine.backups._lock.locked()
+    finally:
+        gate.set()
+    await asyncio.sleep(0.5)
+    assert apps.load("gthumb") == before and engine.conv is not None
+    assert not list(config.data_dir().parent.glob(f"{config.data_dir().name}.restoring-*"))
+
+
+async def test_a_backup_named_that_isnt_there_says_so(env, tmp_path):
+    engine, _, _ = env
+    with pytest.raises(backup.BackupError, match="isn't there any more"):
+        await engine.backups.peek_async(tmp_path / "DAVibeManager-backup-20261101-101010.dvmbackup", PASSWORD)
+
+
+async def test_a_folder_chosen_in_settings_isnt_looked_at_on_the_event_loop(env, tmp_path, monkeypatch):
+    """Saving Settings asked where the backup folder (and where apps are installed) really is with Path.resolve, on
+    the event loop: for good on a share that has gone. It is asked by a Python of its own, with a limit."""
+    engine, _, _ = env
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    gate = threading.Event()
+    real = pathlib.Path.resolve
+
+    def hanging(self, *a, **k):
+        if str(self).startswith(str(nas)):
+            gate.wait(10)
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "resolve", hanging)
+    try:
+        started = time.monotonic()
+        await engine.save_settings_async({"backup_dir": str(nas / "backups"), "install_dir": str(nas / "Apps")})
+        assert time.monotonic() - started < 3 and engine.cfg.settings.backup_dir == str(nas / "backups")
+    finally:
+        gate.set()
+    # a link into the app's own data folder is still found out
+    (tmp_path / "sneaky").symlink_to(config.data_dir())
+    with pytest.raises(UserError, match="inside the app's own data folder"):
+        await engine.save_settings_async({"backup_dir": str(tmp_path / "sneaky" / "b")})
+    slow = tmp_path / "python"
+    slow.write_text("#!/bin/sh\nsleep 5\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(folders.sys, "executable", str(slow))
+    monkeypatch.setattr(folders, "SHARE_SECONDS", 0.3)
+    with pytest.raises(UserError, match="didn't answer"):
+        await engine.save_settings_async({"backup_dir": str(nas / "other")})
+    assert engine.cfg.settings.backup_dir == str(nas / "backups")       # nothing saved
