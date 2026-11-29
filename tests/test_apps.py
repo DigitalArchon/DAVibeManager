@@ -1313,3 +1313,23 @@ async def test_a_summary_cut_short_by_the_app_ending_isnt_shown_as_under_way_for
     apps.save({**a, "update": {"status": "available", "latest": "3.12.8", "summary": {"status": "checking"}}})
     view = next(x for x in engine.app_manager.apps() if x["id"] == "gthumb")
     assert view["update"]["summary"]["status"] == "error"          # the card offers it again
+
+
+async def test_an_install_that_hangs_is_let_go_and_the_next_one_can_start(gthumb, monkeypatch):
+    """An install ran on asyncio.to_thread with no limit, under the one install lock: one that hung (its folder on a
+    share that has gone) kept every install, removal and going back after it waiting, and the app from quitting."""
+    import threading
+    import time as _time
+
+    from davibemanager import engine as engine_mod
+    engine, _, _, _ = gthumb
+    gate = threading.Event()
+    monkeypatch.setattr(engine_mod, "INSTALL_SECONDS", 0.3)
+    monkeypatch.setattr(engine.app_manager, "place_build", lambda did: gate.wait(10))
+    try:
+        started = _time.monotonic()
+        with pytest.raises(appmanager.UserError, match="didn't finish within"):
+            await asyncio.wait_for(engine.install_delivery_async("D1"), 5)
+        assert _time.monotonic() - started < 3 and not engine.install_lock.locked()
+    finally:
+        gate.set()

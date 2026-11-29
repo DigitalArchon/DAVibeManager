@@ -1347,7 +1347,7 @@ class AppManager:
         async with self.e.install_lock:
             a = self.app(app_id)
             self._removable(a)
-            left = "" if keep_installed else await asyncio.to_thread(self._uninstall, a)
+            left = "" if keep_installed else await self.e.off_loop(self._uninstall, a, what="The uninstall")
             return self.remove(app_id, keep_installed, left=left)
 
     def _uninstall(self, a: dict) -> str:

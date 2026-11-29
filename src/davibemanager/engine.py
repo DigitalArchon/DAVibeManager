@@ -71,6 +71,9 @@ SANDBOX = "dvm-sandbox"            # the one sandbox container, and the prefix o
 START_SECONDS = 300
 # a start stopped (a reset, a removal) is given this long to clear up what it began (podman.build_image)
 STOPPED_START_SECONDS = 30
+# an install, a removal or a going back (a big AppImage checked and copied, Gear Lever or Shelly asked: each of their
+# calls has its own limit), in all at most, after which it is let go and the next one can start
+INSTALL_SECONDS = 600
 REVIEW_CONCURRENCY = 3
 # a reviewer's answer (a second opinion, a change log summarised, a shared app's changes read), in all at most: its
 # model's TEE attestation, if it has one, and its reply (whose client gives each read five minutes, and a try again)
@@ -3551,16 +3554,28 @@ class Engine:
     async def install_delivery_async(self, did: str) -> dict:
         """install_delivery for the window: its slow part (a big AppImage checked and copied, Gear Lever or
         Shelly asked, a source tree copied) off the event loop, so the window and the assistant's connections
-        don't stall meanwhile; its records on it. One install (or removal) at a time."""
+        don't stall meanwhile; its records on it. One install (or removal) at a time, each given INSTALL_SECONDS
+        (off_loop): until Nov 2026 one that hung (its folder on a share that has gone) kept every install after it
+        waiting for the lock, and the app from quitting."""
         d, meta = self._delivery(did)
         async with self.install_lock:
             try:
                 if meta["kind"] == "appimage" and meta.get("app"):
-                    info, before = await asyncio.to_thread(self.app_manager.place_build, did)
+                    info, before = await self.off_loop(self.app_manager.place_build, did, what="The install")
                     return self.app_manager.record_install(did, info, before)
-                return self._record_files_install(did, *await asyncio.to_thread(self._install_files, did))
+                return self._record_files_install(did, *await self.off_loop(self._install_files, did, what="The install"))
             except (OSError, delivery_mod.DeliveryError, appimage_mod.AppImageError, integrate_mod.IntegrationError) as e:
                 raise UserError(f"Could not install it: {e}") from e
+
+    @staticmethod
+    async def off_loop(fn, *args, what: str):
+        """fn(*args) on a thread of its own, given INSTALL_SECONDS (folders.on_a_thread): let go after that, nothing it
+        returns used, UserError saying so."""
+        try:
+            return await folders.on_a_thread(lambda progress: fn(*args), what=what, stall=INSTALL_SECONDS)
+        except folders.Stalled:
+            raise UserError(f"{what} didn't finish within {INSTALL_SECONDS // 60} minutes, so it was left: the folder "
+                            "it goes to may be on a drive or network share that has gone.") from None
 
     def _install_files(self, did: str) -> tuple[dict, dict | None]:
         """Source code or an add-on copied where it goes (its own record says so): (that record, the
