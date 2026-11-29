@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import threading
 import time
 from typing import Callable
 
@@ -23,6 +24,7 @@ from .llm import capabilities
 from .llm import privacy as privacy_mod
 from .llm import dcap
 from .llm import params as params_mod
+from .llm import private_mode as private_mode_mod
 from .llm import routes as routes_mod
 from .llm import tee as tee_mod
 from .llm.chutes_client import ChutesClient, ChutesE2EEClient, ChutesState, list_chutes_models
@@ -43,6 +45,36 @@ TEE_REATTEST_SECONDS = 900
 CAPS_RETRY_SECONDS = 30
 # choose_reviewer's choice: the first private model matching one of these, in order
 REVIEWER_PREFERENCE = (r"glm", r"deepseek", r"kimi", r"qwen", r"gpt-oss", r"llama", r".")
+
+
+# NanoGPT's Private Mode enclave: one attestation (Tinfoil's SDK verifying the bundle, sigstore's TUF fetches, Intel's
+# and AMD's collateral) has this long in all here, after which it is given up as a refusal
+PRIVATE_ATTEST_SECONDS = 210.0
+
+
+def bounded_verify(relay: str, cache_secret: str):
+    """private_mode.tinfoil_verify, the Private Mode enclave's attestation, given PRIVATE_ATTEST_SECONDS in all. The
+    shared client (llm/private_mode.py, one copy with DA Toolkit's) runs its verifier on asyncio.to_thread's worker,
+    under the enclave's lock, with no limit of its own: an attestation whose services stopped answering kept every
+    request for a private model waiting behind it, and the app from quitting (until Nov 2026). Here the verifier runs
+    on a thread of its own (a daemon, let go when it runs out of time: nothing it returns after is used), and what
+    waits on it is told, as a refusal, once its time is up."""
+    out: dict = {}
+
+    def verify() -> None:
+        try:
+            out["value"] = private_mode_mod.tinfoil_verify(relay, cache_secret)
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            out["error"] = e
+    worker = threading.Thread(target=verify, daemon=True, name="davibemanager-private-attest")
+    worker.start()
+    worker.join(PRIVATE_ATTEST_SECONDS)
+    if worker.is_alive():
+        raise PrivateModeError(f"the private model's enclave wasn't attested within {PRIVATE_ATTEST_SECONDS / 60:g} "
+                               "minutes, so it was given up; nothing was sent. This may pass if tried again.")
+    if "error" in out:
+        raise out["error"]
+    return out["value"]
 
 
 def upstream_view(upstream: tee_mod.TeeUpstream) -> dict:
@@ -446,7 +478,8 @@ class Models:
                 enclave = self._enclaves.get(prov.name)
                 if enclave is None or enclave.relay != relay_url(prov.base_url):
                     enclave = self._enclaves[prov.name] = Enclave(
-                        relay_url(prov.base_url), on_attested=lambda att: self._private_attested(prov, att))
+                        relay_url(prov.base_url), verifier=bounded_verify,         # (its time limit: bounded_verify)
+                        on_attested=lambda att: self._private_attested(prov, att))
                 return OpeningPrivateModeClient(prov.base_url, key, enclave)
             refusal = privacy_mod.plain_refusal(prov.base_url, f"the request for {model or 'its models'}",
                                                 api=config_mod._api(prov.chat_api), model=model)

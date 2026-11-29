@@ -638,3 +638,39 @@ async def test_the_shared_client_says_its_reply_has_begun_only_when_asked_and_th
     passed = await gateway.answered(relay.client().stream("private/glm-5-3", [{"role": "user", "content": "x"}]))
     kinds = [kind async for kind, _ in passed]
     assert kinds[0] == "text" and "open" not in kinds and kinds[-1] == "done"
+
+
+# --- an attestation whose services stop answering is given up (the never-freeze rule, Nov 2026) ----------------
+
+async def test_a_private_mode_attestation_that_doesnt_end_is_given_up_and_the_enclave_free_again(monkeypatch):
+    """The shared client runs its verifier on asyncio.to_thread's worker, under the enclave's lock, with no limit of
+    its own: an attestation whose services stopped answering held every request for a private model behind it, and
+    the app from quitting. The app's own verifier (models.bounded_verify) gives it a limit; the next try goes ahead."""
+    import asyncio
+    import threading
+    import time
+
+    from davibemanager import models
+    from davibemanager.llm import private_mode as pm
+    gate, calls = threading.Event(), []
+
+    def stuck(relay, secret):
+        calls.append(relay)
+        gate.wait(10)
+        raise AssertionError("its late answer is never used")
+    monkeypatch.setattr(pm, "tinfoil_verify", stuck)
+    monkeypatch.setattr(models, "PRIVATE_ATTEST_SECONDS", 0.3)
+    m = models.Models(models.Config(providers=[models.Provider("NanoGPT", "https://nano-gpt.com/api/v1")]),
+                      save_config=lambda c: None, emit=lambda *a, **k: None, log=lambda *a, **k: None)
+    from davibemanager import creds
+    creds.set_secret("provider", "NanoGPT", "sk-test")
+    client = m.client(m.provider("NanoGPT"), "private/glm-5.3")
+    try:
+        for _ in range(2):
+            started = time.monotonic()
+            with pytest.raises(pm.PrivateModeError, match="wasn't attested within"):
+                await asyncio.wait_for(client.enclave.current(), 5)
+            assert time.monotonic() - started < 2
+        assert len(calls) == 2 and not client.enclave._lock.locked()
+    finally:
+        gate.set()
