@@ -159,3 +159,85 @@ async def test_a_tor_that_doesnt_go_when_killed_isnt_waited_for(monkeypatch, tmp
     started = time.monotonic()
     await real_wait_for(t._kill(), 3)          # (until Nov 2026: for good)
     assert time.monotonic() - started < 1.5
+
+
+# --- the app's start and its end -------------------------------------------------------------------------------
+
+def test_quitting_ends_the_app_whatever_is_still_at_work():
+    """Python waits at exit for every thread that isn't a daemon and every executor's worker (asyncio.to_thread's),
+    without a limit: a backup writing to a share that has gone kept the app, and its single-instance name, there for
+    good. The exit handlers still run."""
+    import sys
+    import textwrap
+
+    code = textwrap.dedent("""
+        import atexit, threading
+        from concurrent.futures import ThreadPoolExecutor
+        from davibemanager import app
+        stuck = threading.Event()
+        atexit.register(lambda: print("exit handlers ran", flush=True))
+
+        def main(argv=None):
+            threading.Thread(target=stuck.wait).start()                  # not a daemon
+            pool = ThreadPoolExecutor(1)
+            threading.Thread(target=lambda: pool.submit(stuck.wait), daemon=True).start()
+            pool.submit(stuck.wait)                                      # an executor's worker, stuck for good
+            raise SystemExit(3)
+        app.main = main
+        app.run()
+    """)
+    out = subprocess.run([__import__("sys").executable, "-c", code], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 3 and "exit handlers ran" in out.stdout, out.stderr
+
+
+def test_a_start_that_doesnt_finish_ends_the_app_saying_so(monkeypatch, tmp_path):
+    """app.main waited for its server to start for as long as it took, before the window, with the single-instance
+    name taken: every start after a hung one only said the app was running already."""
+    import uvicorn
+
+    from davibemanager import app, tray
+
+    never = threading.Event()
+
+    class Server:                      # its start never ends
+        def __init__(self, config):
+            self.started, self.should_exit = False, False
+
+        def run(self):
+            never.wait(30)
+    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"):
+        monkeypatch.setenv(var, str(tmp_path / var.lower()))
+    (tmp_path / "xdg_runtime_dir").mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setattr(tray, "claim_single_instance", lambda on_show: True)
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(app, "STARTUP_SECONDS", 0.5, raising=False)
+    try:
+        ended, value = _within(5, app.main, ["--no-open"])
+        assert ended and isinstance(value, SystemExit) and "didn't get started" in str(value.code)
+    finally:
+        never.set()
+
+
+def test_omarchys_caches_are_made_again_without_the_start_waiting(monkeypatch, tmp_path):
+    """refresh_caches ran gtk-update-icon-cache and update-desktop-database, a minute each at most, on the event loop
+    as the app started, before the window could load."""
+    gate = threading.Event()
+    ran = []
+
+    def slow(argv, **kw):
+        ran.append(argv[0])
+        gate.wait(10)
+    monkeypatch.setattr(procs, "run", slow)
+    monkeypatch.setattr(omarchy.shutil, "which", lambda name: "/bin/true")
+    monkeypatch.setattr(omarchy, "icon_theme_dir", lambda: tmp_path)
+    monkeypatch.setattr(omarchy, "applications_dir", lambda: tmp_path)
+    try:
+        started = time.monotonic()
+        omarchy.refresh_caches()
+        assert time.monotonic() - started < 0.5
+        deadline = time.monotonic() + 3
+        while not ran and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ran == ["gtk-update-icon-cache"]             # running, and nobody waits for it
+    finally:
+        gate.set()

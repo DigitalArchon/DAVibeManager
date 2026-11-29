@@ -197,7 +197,15 @@ def refresh_self_entry(argv: list[str], icon: Path) -> None:
 
 
 def refresh_caches() -> None:
-    """The icon theme's and the menu's caches (best effort: Omarchy's launcher finds both without)."""
+    """The icon theme's and the menu's caches (best effort: Omarchy's launcher finds both without), made again in
+    the background: nothing waits for them. Until Nov 2026 the app's start waited (on its event loop, before the
+    window could load) for the two programs, a minute each at most."""
+    import threading
+
+    threading.Thread(target=_refresh_caches, daemon=True, name="davibemanager-omarchy-caches").start()
+
+
+def _refresh_caches() -> None:
     for argv in (["gtk-update-icon-cache", "-q", "-t", str(icon_theme_dir())],
                  ["update-desktop-database", str(applications_dir())]):
         if not shutil.which(argv[0]) or not Path(argv[-1]).is_dir():

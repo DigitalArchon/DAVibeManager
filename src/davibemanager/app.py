@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import secrets
 import shutil
@@ -327,6 +328,78 @@ def stop_on_signals(server) -> None:
         signal.signal(sig, stop)
 
 
+# how long the app's own server is given to start (its engine's start: the chats listed, the sandbox's start
+# begun, sync's tor begun), after which the app ends, saying so, rather than wait for good
+STARTUP_SECONDS = 60
+
+
+def wait_until_started(server, thread: threading.Thread, limit: float = STARTUP_SECONDS) -> None:
+    """Wait for the app's own server to have started, `limit` seconds at most: SystemExit, saying why, otherwise.
+    Until Nov 2026 this waited for as long as it took, and before the window, with the single-instance name taken:
+    a start that hung (on a keyring waiting for its password) left nothing on the screen, and every start after it
+    only said the app was running already."""
+    deadline = time.monotonic() + limit
+    while not server.started:
+        if not thread.is_alive():
+            raise SystemExit("Server failed to start.")
+        if time.monotonic() > deadline:
+            raise SystemExit(f"DA Vibe Manager didn't get started within {limit:g} seconds, so it stopped. Start it again; "
+                             "if this keeps happening, start it from a terminal to see why.")
+        time.sleep(0.05)
+
+
+def _lingering() -> bool:
+    """Whether a thread is still at work that Python would wait for at exit, without a limit: one that isn't a
+    daemon, or a worker of an executor (asyncio.to_thread's: Python joins every one of them as it ends, a daemon's
+    too, concurrent.futures' own exit handler)."""
+    import concurrent.futures.thread as pool
+
+    main = threading.main_thread()
+    if any(t.is_alive() and not t.daemon and t is not main for t in threading.enumerate()):
+        return True
+    return any(t.is_alive() for t in list(getattr(pool, "_threads_queues", {})))
+
+
+def leave(code=0) -> None:
+    """End the app: once its window has closed (or the browser's server stopped), the process ends, whatever is
+    still at work. Python would first wait for every thread that isn't a daemon and every executor's worker, each
+    for as long as it takes: a backup writing to a share that has gone, an install, an attestation whose service
+    stopped answering kept the app (and its single-instance name, so it could not be started again) there for good
+    (until Nov 2026). With any of them still at work the exit handlers run, the output is flushed and the process
+    ends here; what they were doing was for an app that is no longer there (DA Media Browser's gui/app._leave)."""
+    if isinstance(code, str):
+        print(code, file=sys.stderr)
+        code = 1
+    code = 0 if code is None else code
+    if not _lingering():
+        raise SystemExit(code)
+    try:
+        atexit._run_exitfuncs()
+    finally:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:  # noqa: BLE001 - closed or gone: nothing to flush
+                pass
+        os._exit(code if isinstance(code, int) else 1)
+
+
+def run(argv: list[str] | None = None) -> None:
+    """The app's entry point (`python -m davibemanager`, the `davibemanager` command): main, then leave."""
+    code = 0
+    try:
+        main(argv)
+    except SystemExit as stop:
+        code = stop.code
+    except KeyboardInterrupt:
+        code = 130
+    except BaseException:  # noqa: BLE001 - said as Python says it, then the app ends all the same
+        import traceback
+        traceback.print_exc()
+        code = 1
+    leave(code)
+
+
 def server_config(app, port: int) -> uvicorn.Config:
     """The app's own server, on asyncio's loop, never uvloop (which uvicorn would pick when it's
     installed): uvloop's fork handler takes the GIL in a forked child, and GTK's image loader on
@@ -428,10 +501,12 @@ def main(argv: list[str] | None = None) -> None:
     server = uvicorn.Server(server_config(app, port))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    while not server.started:
-        if not thread.is_alive():
-            raise SystemExit("Server failed to start.")
-        time.sleep(0.05)
+    try:
+        wait_until_started(server, thread, STARTUP_SECONDS)
+    except SystemExit:
+        server.should_exit = True
+        shutil.rmtree(runtime, ignore_errors=True)
+        raise
 
     url = f"http://127.0.0.1:{port}/?t={token}"
     open_in_browser = browser_opener(port, launches)
