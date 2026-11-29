@@ -1407,6 +1407,8 @@ async function exportAppImage(a) {
   const out = await appAct(a, "export-appimage");
   modal({ title: `${a.name} ${out.version} is saved`, buttons: [{ label: "Close" }], body: h("div", {},
     h("p", {}, "Saved as ", h("b", { class: "mono" }, out.name), ` in ${out.folder} (${fmtBytes(out.size)}).`),
+    // (a folder no program runs from: a FAT drive, say. Saved all the same)
+    out.note ? h("div", { class: "warnbox small" }, out.note) : null,
     h("p", { class: "small" }, "It runs by itself on Linux computers as new as Ubuntu 24.04 or Mint 22 (most current distributions): copy it there, make it executable (right-click → Properties → Allow executing, or chmod +x), and open it. Nothing needs installing."),
     h("p", { class: "small muted" }, `That copy won't be kept up to date: here, My apps keeps ${a.name} updated. For someone who uses DA Vibe Manager, Share… is better: their copy is built from the official source and kept up to date too.`),
     h("details", { class: "small muted" }, h("summary", {}, "Its checksum"), h("code", { class: "mono hash" }, `sha256 ${out.sha256}`)),

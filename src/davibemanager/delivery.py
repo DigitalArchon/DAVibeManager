@@ -25,6 +25,7 @@ import shutil
 import time
 from pathlib import Path, PurePosixPath
 
+from . import folders
 from .config import data_dir, write_private
 
 KINDS = ("appimage", "source", "addon")
@@ -406,7 +407,15 @@ def install(dir_: Path, meta: dict, install_dir: Path, home: Path | None = None,
         dest = install_dir / f"{name}-{version}-dvm.AppImage"
         tmp = dest.with_name(dest.name + ".part")
         shutil.copyfile(src, tmp)
-        os.chmod(tmp, 0o755)
+        try:
+            # as integrate.Menu.install: a folder that refuses permissions runs it all the same; one that runs nothing
+            # is said, and nothing is installed
+            folders.set_mode(tmp, 0o755)
+            if not folders.runnable(tmp):
+                raise DeliveryError(folders.cant_install_in(install_dir))
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         tmp.replace(dest)
     else:
         src = dir_ / "source"
@@ -414,7 +423,7 @@ def install(dir_: Path, meta: dict, install_dir: Path, home: Path | None = None,
         if dest.exists():
             raise DeliveryError(f"{dest} already exists; move it away first.")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dest, symlinks=True)
+        folders.copy_tree_as_allowed(src, dest)     # (a folder that refuses permissions keeps it all the same)
     if previous and previous.get("kind") == "appimage" and meta["kind"] == "appimage":
         old = Path(previous.get("installed_to") or "")
         if old != dest and old.is_file() and sha256_file(old) == previous.get("sha256"):

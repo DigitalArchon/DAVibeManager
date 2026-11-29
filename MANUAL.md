@@ -401,7 +401,11 @@ changes comes with new notes for it, and it can correct notes without building a
 **Export AppImage** on an app in My apps saves the app itself (the build you have installed, or
 the newest) to your Downloads folder, to run on another computer or keep: it runs by itself on
 systems as new as Ubuntu 24.04 or Mint 22, with nothing to install. That copy isn't kept up to
-date, so for someone who uses DA Vibe Manager, **Share…** is better.
+date, so for someone who uses DA Vibe Manager, **Share…** is better. Both are saved in a Downloads
+folder that doesn't take a file's permissions too (a network share opened in the file manager, a
+USB drive formatted for Windows); where no program can run from that folder, the app says so, and
+the AppImage runs once it's copied to a folder on a computer's own drive. Apps are installed in
+such a folder only where programs can run from it; elsewhere the app says so and installs nothing.
 
 **Import an app…** in My apps reads one strictly, then shows where it comes from (check that it's
 the project's official source, not a copy), each change with its exact code, and how it's built.

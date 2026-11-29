@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 
 import tomli_w
 
+from . import folders
 from .llm import privacy
 from .netpolicy import origin, without_password
 
@@ -621,8 +622,10 @@ def write_private(path: Path, data: bytes | str, mode: int = 0o600, ready: Calla
     two saves at once wrote into the same file (DA Toolkit's config.write_atomic). The one way every file that
     matters is written (the cross-app standard, Nov 2026): settings, chats, apps, builds' records, sync's state,
     the sandbox's wrapper. `mode`: another, for a file that must be run (0700) or read by the desktop (0644), set
-    before it is in place. `ready`: called just before the rename, which it stops by raising (a save on a thread
-    that was let go: folders.Progress.beat)."""
+    before it is in place. A mode that lets others read it (a .vibe shared from Downloads, a menu entry) is left as
+    the folder allows where it refuses permissions (folders.set_mode: a desktop's gvfs share, saved anyway since Nov
+    2026, the user's choice); a private one (0600, 0700) is set or the file isn't written. `ready`: called just
+    before the rename, which it stops by raising (a save on a thread that was let go: folders.Progress.beat)."""
     if isinstance(data, str):
         data = data.encode("utf-8")
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -630,7 +633,9 @@ def write_private(path: Path, data: bytes | str, mode: int = 0o600, ready: Calla
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
-            if mode != 0o600:
+            if mode & 0o077:
+                folders.set_mode(f.fileno(), mode)
+            elif mode != 0o600:
                 os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
         if ready is not None:

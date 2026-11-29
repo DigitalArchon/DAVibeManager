@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import errno
 import io
 import json
 import os
@@ -309,7 +308,7 @@ def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path |
 
 # what a folder that can't make a file readable by its owner alone answers fchmod with (a desktop's gvfs share:
 # Operation not supported; EPERM where it isn't allowed to): any other error is the folder's, and fails the backup
-REFUSED = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP})
+REFUSED = folders.REFUSED
 # said where a backup was saved that couldn't be made readable by the user alone
 NOT_PRIVATE = ("This folder doesn't let DA Vibe Manager make the backup readable by you alone, so others who can open "
                "the folder can copy it. It's locked with your password: nobody can open it without that.")

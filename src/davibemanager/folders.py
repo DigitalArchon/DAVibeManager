@@ -17,15 +17,87 @@ hasn't in SHARE_SECONDS is taken for gone (the never-freeze rule, Nov 2026):
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
+import shutil
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 from . import procs
 
 SHARE_SECONDS = 10.0
+
+# what a folder that can't take a file's permissions answers chmod with: a desktop's gvfs share (SMB through FUSE:
+# Operation not supported), or EPERM where it isn't allowed to. Any other error is the folder's own, and fails what
+# was being written (Nov 2026: the user's choice, for backups and then for exports)
+REFUSED = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP})
+
+
+def set_mode(target: Path | str | int, mode: int) -> bool:
+    """chmod of a file that isn't private (fchmod, given a file descriptor): an export, an install, a desktop entry.
+    A folder that refuses (REFUSED) keeps the file as it lets it be, and this says False; any other error is raised.
+    Never for a private file: one of those is this user's alone or isn't written (config.write_private makes it 0600
+    from the start; backup._made_private, for the encrypted backup alone, says when it can't be)."""
+    try:
+        if isinstance(target, int):
+            os.fchmod(target, mode)
+        else:
+            os.chmod(target, mode)
+    except OSError as e:
+        if e.errno not in REFUSED:
+            raise
+        return False
+    return True
+
+
+def copy_as_allowed(src: Path | str, dst: Path | str) -> None:
+    """shutil.copy2 of a file that isn't private, its mode and times kept where dst's folder allows (set_mode): a
+    folder that refuses them keeps the file as it lets it be."""
+    shutil.copyfile(src, dst)
+    try:
+        shutil.copystat(src, dst)
+    except OSError as e:
+        if e.errno not in REFUSED:
+            raise
+
+
+def copy_tree_as_allowed(src: Path | str, dst: Path | str) -> None:
+    """shutil.copytree(src, dst, symlinks=True) of what isn't private (an app's source, installed), each file's and
+    folder's mode and times kept where dst's folder allows (copy_as_allowed): copytree failed whole in a folder that
+    refuses them (a desktop's gvfs share: Operation not supported) until Nov 2026."""
+    os.makedirs(dst)
+    with os.scandir(src) as entries:
+        found = sorted(entries, key=lambda e: e.name)
+    for entry in found:
+        target = os.path.join(dst, entry.name)
+        if entry.is_symlink():
+            os.symlink(os.readlink(entry.path), target)
+        elif entry.is_dir():
+            copy_tree_as_allowed(entry.path, target)
+        else:
+            copy_as_allowed(entry.path, target)
+    try:
+        shutil.copystat(src, dst)
+    except OSError as e:
+        if e.errno not in REFUSED:
+            raise
+
+
+def runnable(path: Path | str) -> bool:
+    """Whether a program put at `path` can be run from there: made executable, on a mount that lets programs run
+    (access(2) says no on a noexec one). A desktop's gvfs share refuses chmod but runs it (every file is 0700 there); a
+    FAT drive mounted as desktops mount one (showexec) takes the chmod without making it, and runs no AppImage."""
+    return os.access(path, os.X_OK)
+
+
+def cant_install_in(folder: Path | str) -> str:
+    """Why an app can't be installed in `folder`: no program can be run from it (runnable)."""
+    return (f"{folder} doesn't let a program run from it, so apps can't be installed there. Choose a folder on this "
+            "computer in Settings (Install apps it builds to).")
 
 
 class Stalled(OSError):

@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import appimage, omarchy, procs
+from . import appimage, folders, omarchy, procs
 from .config import write_private
 from .hostenv import host_env
 from .llm.secure_http import loads
@@ -215,7 +215,11 @@ class Menu:
         tmp = dest.with_name(dest.name + ".part")
         try:
             shutil.copyfile(staged, tmp)
-            os.chmod(tmp, 0o755)
+            # a folder that refuses permissions (a desktop's gvfs share) runs it all the same; one that runs nothing
+            # (a FAT drive, a noexec mount) is said, and nothing is installed: until Nov 2026 a bare "[Errno 95]"
+            folders.set_mode(tmp, 0o755)
+            if not folders.runnable(tmp):
+                raise IntegrationError(folders.cant_install_in(self.install_dir))
             ready()
         except BaseException:
             tmp.unlink(missing_ok=True)

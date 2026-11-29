@@ -128,10 +128,16 @@ def _sha256(path: Path, beat) -> str:
     return h.hexdigest()
 
 
+# said with an AppImage exported where it can't be run (folders.runnable: a FAT drive, a folder mounted noexec)
+CANT_RUN_THERE = ("That folder doesn't let a program run from it, so the AppImage can't be opened there. To run it, "
+                  "copy it to a folder on a computer's own drive first (your home folder, say).")
+
+
 def _copy(src: Path, dest: Path, beat) -> None:
-    """src copied to dest (made 0600), `beat` called at each piece written."""
+    """src copied to dest (made 0600 while it is written, where its folder allows: folders.set_mode), `beat` called
+    at each piece written."""
     with open(src, "rb") as fin, open(dest, "xb") as fout:
-        os.fchmod(fout.fileno(), 0o600)
+        folders.set_mode(fout.fileno(), 0o600)
         while chunk := fin.read(1 << 20):
             fout.write(chunk)
             beat()
@@ -1441,14 +1447,17 @@ class AppManager:
         tmp = spare_name(dest)
         try:
             _copy(src, tmp, beat)
-            os.chmod(tmp, 0o755)
+            # a folder that refuses permissions (a desktop's gvfs share, a FAT drive) keeps it all the same: until
+            # Nov 2026 the export failed there with a bare "[Errno 95] Operation not supported"
+            folders.set_mode(tmp, 0o755)
             put_in_place(tmp, dest, ready=beat)     # flushed, then renamed: a whole AppImage or none (none once let go)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
-        self.e.log("appimage_exported", app=app_id, build=did, path=str(dest), sha256=meta["sha256"])
+        runs = folders.runnable(dest)
+        self.e.log("appimage_exported", app=app_id, build=did, path=str(dest), sha256=meta["sha256"], runs_there=runs)
         return {"path": str(dest), "folder": str(folder), "name": dest.name, "size": dest.stat().st_size,
-                "version": meta.get("version", ""), "sha256": meta["sha256"]}
+                "version": meta.get("version", ""), "sha256": meta["sha256"], **({} if runs else {"note": CANT_RUN_THERE})}
 
     async def export_appimage_async(self, app_id: str) -> dict:
         """export_appimage on a thread of its own, let go once the copy hasn't moved for folders.SHARE_SECONDS (Downloads
