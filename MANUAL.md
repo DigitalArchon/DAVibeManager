@@ -39,6 +39,12 @@ with a space or a line break in it is refused, without being repeated back. The 
 the sandbox, which takes a few minutes. In Settings you can choose to have it start with your
 computer. With 4 GB of memory, set the sandbox to 2 GB and 2 CPUs (Settings → The sandbox).
 
+Started with your computer, the app may come up before your keyring is unlocked. A keyring that
+hasn't answered within two seconds (locked, waiting for a password nobody has typed yet) is taken
+as locked: the window opens all the same, says your key can't be read yet, and carries on by itself
+once the keyring opens (or when you press **Retry**). Nothing in the app ever waits on the keyring
+for longer than that.
+
 Using Anthropic, or another provider, instead of NanoGPT? Follow the first screen's link to
 **Settings → AI providers** ([below](#ai-providers)).
 
@@ -50,6 +56,12 @@ good under **Settings → This app** (it applies from the next start). The brows
 link that works once, for a couple of minutes, and only for you: what a browser is opened with can be
 seen by anyone else logged in to the computer, so the window's key is never in it. If you close the
 tab, open DA Vibe Manager again from its menu entry for a new one.
+
+**Quit** (in the tray's menu, or closing the window where there's no tray) always ends the app, even
+with a backup, an install or an attestation still under way: what they were doing is left, never
+finished later. The app never waits on anything for good: a drive or network share that hasn't
+answered in ten seconds is taken as gone, and every Stop or Cancel gives you back control within
+a few seconds.
 
 ## AI providers
 
@@ -116,6 +128,11 @@ anything that shouldn't reach the AI (a name, an address, a key): drag over it, 
 black replaces those pixels before the picture leaves the window. Pictures go without their hidden
 details (where and when they were taken). A picture that can't be cleaned of them (an iPhone's HEIC,
 say) isn't attached: save it as JPEG or PNG first. While it builds, you can keep talking with it.
+
+**Stop** ends the assistant's turn at once, also while the app is still getting ready for it (starting
+the sandbox, fetching the app's source and putting your changes in, which can take minutes): that
+part finishes by itself in the background, so the source is never left half made, and the next
+turn uses it.
 
 A link in a reply that isn't secure (plain `http://`, to anywhere but this computer or your own
 network) is marked **⚠ not secure**, and opening it asks first, naming the whole address: the page
@@ -339,8 +356,10 @@ Building the new version takes your computer's power for a while, so by default 
 quiet time you set (3:00 AM unless you change it), not while you're using the computer, and
 a laptop waits until it's plugged in unless you allow building on battery (that applies to the
 quiet time only); an app can also build straight away, or only when you say so. **Build it now**
-is always there. Installing the new build replaces the old one in place,
-and **Go back to …** returns to the one before.
+is always there. A build under way, or one waiting for another app's to finish, has **Stop** on its
+card: it ends at once, and that version isn't built again by itself (the card offers it).
+Installing the new build replaces the old one in place, and **Go back to …** returns to the one
+before.
 
 When your changes don't carry over to the new version by themselves (or it doesn't build with the
 saved build script), **Let the assistant do it** opens a chat in which it makes them fit. The build
@@ -427,6 +446,12 @@ the first screen has **Restore a backup**. Restoring moves what was there aside 
 deleting it, and keeps the new computer's own settings (where apps are installed, the sandbox's
 size).
 
+A backup folder on a USB drive or a network share that hasn't answered within ten seconds is
+taken as gone, so the app never waits on it: Settings says it isn't answering, and a backup or a
+restore that was reading or writing there stops, saying so, with nothing half-written kept. The
+same goes for Downloads, where a shared app or an exported AppImage is saved, and for the folder
+apps are installed in.
+
 ## Your other computers
 
 If you use DA Vibe Manager on more than one computer, your apps can be the same on each: each
@@ -479,7 +504,10 @@ installed tools, builds). It's meant to be painless: everything comes back as it
 things take longer for a while, but you carry on as before. The assistant remembers your chats,
 the files you attached are put back, each app's source is prepared again, and your apps, their
 changes, the builds you have and your backups aren't touched. Only work the assistant hasn't
-delivered yet is lost.
+delivered yet is lost. A reset also stops a start (or an image build) still under way.
+
+Once its image is there, starting the sandbox is given five minutes in all: if Podman doesn't
+answer in that time, the start stops and says so, rather than wait for good.
 
 ### When preparing it takes long, or fails
 
@@ -525,7 +553,8 @@ itself.** Every service the app talks to, what it keeps and what it can't protec
   - When it needs to look at something here, it shows you a card: what it wants to find out,
     in plain words, and the exact command.
   - Nothing runs until you click **Run it**. Administrator commands go through your desktop's
-    own password prompt, and **Stop** stops them too.
+    own password prompt, and **Stop** stops them too. So does **Cancel** on the app's own
+    installs (Podman, what Omarchy lacks) and on Podman's uninstall.
   - Its heading says whether it only looks or changes something, by the app's own rules: only a
     command they know as one that only reads is shown as looking. If the assistant called it
     read-only and the rules don't know it, the card says so: check what it does before you run it.
@@ -535,7 +564,8 @@ itself.** Every service the app talks to, what it keeps and what it can't protec
     even text you can't see, such as a sentence written in invisible characters.)
 - **A second opinion.** A separate AI, outside the sandbox, reads commands that change things
   before you run them. By default it's GLM 5.3 too; a private (end-to-end encrypted) model is a
-  choice in Settings. It doesn't review the apps the assistant builds: a whole app is far more
+  choice in Settings. A reviewer has five minutes to answer, and **Stop** beside "Getting a second
+  opinion…" ends it sooner. It doesn't review the apps the assistant builds: a whole app is far more
   code than it can read, so it could only ever say it wasn't sure. **What changed?** on each
   build shows you the exact change against the official source instead.
 - **Its way out is narrow and visible.** The sandbox reaches the internet through this app:
