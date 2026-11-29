@@ -527,3 +527,39 @@ async def test_a_folder_chosen_in_settings_isnt_looked_at_on_the_event_loop(env,
 async def test_what_kind_a_path_is_is_asked_off_the_loop(tmp_path):
     (tmp_path / "f").write_text("x")
     assert [await folders.kind(str(p)) for p in (tmp_path, tmp_path / "f", tmp_path / "nothing")] == ["folder", "file", ""]
+
+
+def _python_whose_scandir_fails(tmp_path, err: int):
+    """A Python for folders.look whose os.scandir fails with `err`, as a share that answers with an error does."""
+    import sys as _sys
+    wrapper = tmp_path / f"python-scandir-{err}"
+    wrapper.write_text("#!/bin/sh\n"
+                       "while [ \"$1\" != \"-c\" ]; do shift; done; shift\n"
+                       f"exec {_sys.executable} -I -S -c 'import errno, os, sys\n"
+                       "def fail(p):\n"
+                       f"    raise OSError({err}, os.strerror({err}), p)\n"
+                       "os.scandir = fail\n"
+                       "src = sys.argv[1]; sys.argv = sys.argv[1:]\n"
+                       "exec(compile(src, \"look\", \"exec\"))' \"$@\"\n")
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+async def test_a_backup_folder_that_answers_with_an_io_error_is_unreachable_and_says_why(env, tmp_path, monkeypatch):
+    """A share that answered with an input/output error (gvfs once its server had gone: EIO at once) was shown as
+    there, holding no backups (Nov 2026)."""
+    import errno
+    engine, _, _ = env
+    share = tmp_path / "share"
+    share.mkdir()
+    engine.cfg.settings.backup_dir = str(share)
+    monkeypatch.setattr(folders.sys, "executable", str(_python_whose_scandir_fails(tmp_path, errno.EIO)))
+    assert await engine.backups.look() == []
+    view = engine.backups.view()
+    assert view["unreachable"] is True and view["unreachable_why"] == "io"
+    # a folder that isn't there (a drive not plugged in) is only that: no backups, not an error of the share
+    monkeypatch.setattr(folders.sys, "executable", str(_python_whose_scandir_fails(tmp_path, errno.ENOENT)))
+    await engine.backups.look()
+    view = engine.backups.view()
+    assert view["unreachable"] is False and view["unreachable_why"] == ""
+

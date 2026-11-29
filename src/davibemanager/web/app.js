@@ -2391,6 +2391,8 @@ function changePassword() {
 // password first, then put in place of what's here once the user says so
 // the backup folder didn't answer when it was last looked at (a share that has gone: nothing waits for it)
 const UNREACHABLE_BACKUPS = "Your backup folder isn't answering (a drive that isn't plugged in, or a network share that has gone?), so its backups can't be listed or made until it is.";
+// it answered with an input/output error (a network share that dropped, a failing drive)
+const BACKUPS_IO_ERROR = "Your backup folder can't be read just now (it gave an input/output error: a network share that has dropped, or a failing drive?), so its backups can't be listed or made until it can.";
 
 function restoreBackup() {
   const found = (S.state.backups || {}).found || [];
@@ -2399,7 +2401,7 @@ function restoreBackup() {
   const file = h("input", { type: "file", accept: ".dvmbackup" });
   const label = h("span", { class: "small muted" }, "");
   const list = h("div", { class: "pick-app" },
-    unreachable ? h("div", { class: "warnbox small" }, UNREACHABLE_BACKUPS) : null,
+    unreachable ? h("div", { class: "warnbox small" }, (S.state.backups || {}).unreachable_why === "io" ? BACKUPS_IO_ERROR : UNREACHABLE_BACKUPS) : null,
     found.length ? h("div", { class: "small muted" }, "From your backup folder:") : null,
     found.slice(0, 8).map((f, i) => h("label", { class: "radio" }, h("input", { type: "radio", name: "bk", checked: i === 0, onchange: () => { chosen = { name: f.name }; } }),
       h("div", {}, h("div", {}, `${fmtWhen(f.at)}${f.auto ? " (automatic)" : ""}`), h("div", { class: "small muted" }, fmtBytes(f.size))))),

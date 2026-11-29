@@ -154,10 +154,15 @@ del _os, _sys
 """
 
 # what `look` is asked: each prints JSON
+# (LIST: "io" when the folder answered with an error of the drive or the share rather than its contents: an
+# input/output error, a share that dropped or timed out; a folder that isn't there is only "there": False)
 LIST = r"""
-import json, os, re, sys
+import errno, json, os, re, sys
 folder, pattern = sys.argv[1], re.compile(sys.argv[2])
 found = []
+GONE = {errno.EIO, errno.ENOTCONN, errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN,
+        errno.ESTALE, errno.ETIMEDOUT, errno.ECONNREFUSED, errno.ECONNRESET, errno.ECONNABORTED, errno.EREMOTEIO,
+        errno.ENOMEDIUM}
 try:
     with os.scandir(folder) as entries:
         for e in entries:
@@ -165,8 +170,8 @@ try:
                 st = e.stat()
                 found.append([e.name, st.st_size, st.st_mtime])
     print(json.dumps({"there": True, "files": found}))
-except OSError:
-    print(json.dumps({"there": False, "files": []}))
+except OSError as e:
+    print(json.dumps({"there": False, "files": [], "io": e.errno in GONE}))
 """
 
 MAKE = r"""

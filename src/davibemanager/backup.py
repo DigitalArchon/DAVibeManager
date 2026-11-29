@@ -436,6 +436,7 @@ class Backups:
         self._found: list[dict] = []            # what the folder held when last looked at (newest first)
         self._found_at: tuple[float, str] | None = None     # when, and which folder
         self._unreachable = False               # the folder didn't answer at the last look
+        self._why = ""                          # how: "timeout" (didn't answer) or "io" (an input/output error)
         self._looking: asyncio.Task | None = None
 
     @staticmethod
@@ -494,16 +495,19 @@ class Backups:
 
     async def look(self, tell: bool = False) -> list[dict]:
         """What the backup folder holds, asked by a Python of its own (folders.look): a folder that hasn't answered
-        within folders.SHARE_SECONDS holds nothing that can be had. `tell`: the window told when it changed."""
+        within folders.SHARE_SECONDS holds nothing that can be had, and nor does one that answered with an input/output
+        error (a share that dropped, a failing drive: until Nov 2026 shown as there, holding no backups). `tell`: the
+        window told when it changed."""
         folder = str(self.folder())
         found = await folders.look(folders.LIST, folder, NAME.pattern)
-        unreachable = not isinstance(found, dict)
+        why = "timeout" if not isinstance(found, dict) else "io" if found.get("io") else ""
+        unreachable = bool(why)
         files = sorted((f for f in (found or {}).get("files", []) if isinstance(f, list) and len(f) == 3
                         and isinstance(f[0], str) and NAME.fullmatch(f[0])),
                        key=lambda f: (f[2], f[0]), reverse=True) if not unreachable else []
         now = [{"name": n, "size": size, "at": at, "auto": "-auto-" in n} for n, size, at in files[:30]]
-        changed = (now, unreachable) != (self._found, self._unreachable)
-        self._found, self._unreachable, self._found_at = now, unreachable, (time.monotonic(), folder)
+        changed = (now, unreachable, why) != (self._found, self._unreachable, self._why)
+        self._found, self._unreachable, self._why, self._found_at = now, unreachable, why, (time.monotonic(), folder)
         if tell and changed:
             self.changed()
         return now
@@ -513,7 +517,7 @@ class Backups:
         found = self.found()
         return {"folder": str(self.folder()), "auto": s.backup_auto, "keep": s.backup_keep, "has_password": self.has_password(),
                 "running": self.running, **{k: v for k, v in self.state().items() if k in ("last", "error")},
-                "found": found, "unreachable": self._unreachable}
+                "found": found, "unreachable": self._unreachable, "unreachable_why": self._why}
 
     def changed(self) -> None:
         self.e.emit("backups", backups=self.view())
