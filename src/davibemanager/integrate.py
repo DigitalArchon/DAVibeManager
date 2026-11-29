@@ -120,10 +120,12 @@ class GearLever:
     def available(self) -> bool:
         return self.command() is not None
 
-    def install(self, staged: Path, app: dict, desktop_dir: Path | None) -> dict:
+    def install(self, staged: Path, app: dict, desktop_dir: Path | None, ready=None) -> dict:
         cmd = self.command()
         if not cmd:
             raise IntegrationError("Gear Lever isn't installed")
+        if ready:
+            ready()
         def listed() -> list[dict]:
             return _json_from(_run([*cmd, "--list-installed", "--json"])).get("installed", []) or []
         name = desktop_name(desktop_dir)
@@ -161,10 +163,12 @@ class Shelly:
     def available(self) -> bool:
         return self.command() is not None
 
-    def install(self, staged: Path, app: dict, desktop_dir: Path | None) -> dict:
+    def install(self, staged: Path, app: dict, desktop_dir: Path | None, ready=None) -> dict:
         cmd = self.command()
         if not cmd:
             raise IntegrationError("Shelly isn't installed")
+        if ready:
+            ready()
         _run([*cmd, "install", "appimage", str(staged), "-n"])
         # where Shelly put it (its listing's shape isn't documented: any entry naming our file)
         path, desktop_id = "", ""
@@ -202,15 +206,24 @@ class Menu:
     def available(self) -> bool:
         return True
 
-    def install(self, staged: Path, app: dict, desktop_dir: Path | None) -> dict:
+    def install(self, staged: Path, app: dict, desktop_dir: Path | None, ready=None) -> dict:
+        # `ready` raises once the install was let go (Engine.off_loop: the install folder on a share that has gone):
+        # the copy that finished when it came back is never put in place, nor its menu entry made
+        ready = ready or (lambda: None)
         self.install_dir.mkdir(parents=True, exist_ok=True)
         dest = self.install_dir / staged.name
         tmp = dest.with_name(dest.name + ".part")
-        shutil.copyfile(staged, tmp)
-        os.chmod(tmp, 0o755)
+        try:
+            shutil.copyfile(staged, tmp)
+            os.chmod(tmp, 0o755)
+            ready()
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         tmp.replace(dest)
         desktop_id = ""
         desktop = (desktop_dir / "app.desktop") if desktop_dir else None
+        ready()
         if desktop and desktop.is_file():
             icon = next(iter(sorted(desktop_dir.glob("icon.*"))), None)
             icon_ref = self._place_icon(icon, app) if icon else "application-x-executable"
@@ -287,11 +300,11 @@ class Omarchy(Menu):
     def available(self) -> bool:
         return omarchy.detect() is not None
 
-    def install(self, staged: Path, app: dict, desktop_dir: Path | None) -> dict:
+    def install(self, staged: Path, app: dict, desktop_dir: Path | None, ready=None) -> dict:
         if not omarchy.fuse_ok(_which):
             raise IntegrationError("Omarchy needs FUSE (fuse3) to start apps, and it isn't installed: install it "
                                    "from the Omarchy card at the top of My apps")
-        info = super().install(staged, app, desktop_dir)
+        info = super().install(staged, app, desktop_dir, ready=ready)
         # what our own menu entry left, if it was installed that way before (another folder only
         # when XDG_DATA_HOME moves the user's)
         old = Menu(self.install_dir, self.icons_dir).applications / self.desktop_id(app)

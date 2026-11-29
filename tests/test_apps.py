@@ -1098,10 +1098,10 @@ async def test_an_install_doesnt_stall_the_window_and_keeps_what_was_saved_meanw
     started, go = threading.Event(), threading.Event()
 
     class Slow(type(menu)):
-        def install(self, staged, app, desktop_dir):
+        def install(self, staged, app, desktop_dir, ready=None):
             started.set()
             go.wait(5)
-            return super().install(staged, app, desktop_dir)
+            return super().install(staged, app, desktop_dir, ready=ready)
     slow = Slow(menu.install_dir, menu.icons_dir)
     monkeypatch.setattr(engine.app_manager, "integrator", lambda: slow)
     task = asyncio.create_task(engine.install_delivery_async("D1"))
@@ -1325,7 +1325,7 @@ async def test_an_install_that_hangs_is_let_go_and_the_next_one_can_start(gthumb
     engine, _, _, _ = gthumb
     gate = threading.Event()
     monkeypatch.setattr(engine_mod, "INSTALL_SECONDS", 0.3)
-    monkeypatch.setattr(engine.app_manager, "place_build", lambda did: gate.wait(10))
+    monkeypatch.setattr(engine.app_manager, "place_build", lambda did, ready=None: gate.wait(10))
     try:
         started = _time.monotonic()
         with pytest.raises(appmanager.UserError, match="didn't finish within"):
@@ -1333,3 +1333,42 @@ async def test_an_install_that_hangs_is_let_go_and_the_next_one_can_start(gthumb
         assert _time.monotonic() - started < 3 and not engine.install_lock.locked()
     finally:
         gate.set()
+
+
+async def test_an_install_let_go_that_finishes_later_changes_nothing(gthumb, monkeypatch, tmp_path):
+    """Seen live (Fedora 44, the install folder on an NFS share cut off, Nov 2026): an install let go after its ten
+    minutes went on when the share came back, put the AppImage in the new folder, made the menu entry start that one
+    and removed the install before it, while the records still named that one: Open said it wasn't where it was
+    installed any more."""
+    import threading
+
+    from davibemanager import engine as engine_mod
+    engine, _, _, _ = gthumb
+    await engine.install_delivery_async("D1")
+    menu = engine.app_manager.integrator()
+    old = Path(apps.load("gthumb")["installed"]["path"])
+    entry = menu.applications / menu.desktop_id(apps.load("gthumb"))
+    was = entry.read_text()
+    elsewhere = tmp_path / "elsewhere"
+    engine.cfg.settings.install_dir = str(elsewhere)
+    stuck, go, done = threading.Event(), threading.Event(), threading.Event()
+
+    class Stuck(type(menu)):
+        def install(self, staged, app, desktop_dir, ready=None):
+            stuck.set()
+            go.wait(10)                                  # the share has gone, and comes back after the ten minutes
+            try:
+                return super().install(staged, app, desktop_dir, **({"ready": ready} if ready else {}))
+            finally:
+                done.set()
+    monkeypatch.setattr(engine.app_manager, "integrator", lambda: Stuck(elsewhere, menu.icons_dir, menu.applications))
+    monkeypatch.setattr(engine_mod, "INSTALL_SECONDS", 0.3)
+    with pytest.raises(appmanager.UserError, match="didn't finish within"):
+        await asyncio.wait_for(engine.install_delivery_async("D1"), 5)
+    assert stuck.is_set()
+    go.set()
+    assert await asyncio.to_thread(done.wait, 5)
+    await asyncio.sleep(0.1)
+    assert old.is_file() and apps.load("gthumb")["installed"]["path"] == str(old)   # as recorded
+    assert not elsewhere.exists() or not any(elsewhere.iterdir())                  # nothing put in place
+    assert entry.read_text() == was

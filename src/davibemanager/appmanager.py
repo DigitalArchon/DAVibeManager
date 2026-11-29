@@ -1263,11 +1263,13 @@ class AppManager:
         """Install an AppImage build where the user's apps live (their click), replacing the one before."""
         return self.record_install(did, *self.place_build(did))
 
-    def place_build(self, did: str) -> tuple[dict, dict | None]:
+    def place_build(self, did: str, ready=None) -> tuple[dict, dict | None]:
         """The slow part of an install, which changes no record (so it can run off the event loop: a
         Gear Lever taking its time doesn't stall the window or the assistant): the build checked against
         its sha256 and the pinned runtime, handed to where apps live, the one before it dropped there.
-        Returns (where it went, the install before it)."""
+        Returns (where it went, the install before it). `ready` raises once the install was let go
+        (Engine.off_loop): nothing is put in place, and nothing dropped, after that."""
+        ready = ready or (lambda: None)
         d, meta = self.e._delivery(did)
         a = self.app(meta["app"])
         f = d / meta["file"]
@@ -1289,10 +1291,12 @@ class AppManager:
         shutil.copyfile(f, staged)
         staged.chmod(0o755)
         try:
-            info = self.integrator().install(staged, a, d / "desktop" if (d / "desktop").is_dir() else None)
+            ready()
+            info = self.integrator().install(staged, a, d / "desktop" if (d / "desktop").is_dir() else None, ready=ready)
         finally:
             staged.unlink(missing_ok=True)
         before = a.get("installed")
+        ready()                                 # (let go meanwhile: the install before it stays, as recorded)
         self._drop_replaced(a, before, info)
         return info, before
 

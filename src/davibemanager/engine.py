@@ -3569,18 +3569,21 @@ class Engine:
         async with self.install_lock:
             try:
                 if meta["kind"] == "appimage" and meta.get("app"):
-                    info, before = await self.off_loop(self.app_manager.place_build, did, what="The install")
+                    info, before = await self.off_loop(self.app_manager.place_build, did, what="The install", checks=True)
                     return self.app_manager.record_install(did, info, before)
                 return self._record_files_install(did, *await self.off_loop(self._install_files, did, what="The install"))
             except (OSError, delivery_mod.DeliveryError, appimage_mod.AppImageError, integrate_mod.IntegrationError) as e:
                 raise UserError(f"Could not install it: {e}") from e
 
     @staticmethod
-    async def off_loop(fn, *args, what: str):
+    async def off_loop(fn, *args, what: str, checks: bool = False):
         """fn(*args) on a thread of its own, given INSTALL_SECONDS (folders.on_a_thread): let go after that, nothing it
-        returns used, UserError saying so."""
+        returns used, UserError saying so. `checks`: fn takes `ready` too (folders.Progress.check), which it calls before
+        each step it mustn't take once let go: an install that hung on a share that had gone went on when it came back,
+        and put its file in place, its menu entry, and removed the install before it, with nothing recorded (Nov 2026)."""
+        work = (lambda progress: fn(*args, ready=progress.check)) if checks else (lambda progress: fn(*args))
         try:
-            return await folders.on_a_thread(lambda progress: fn(*args), what=what, stall=INSTALL_SECONDS)
+            return await folders.on_a_thread(work, what=what, stall=INSTALL_SECONDS)
         except folders.Stalled:
             raise UserError(f"{what} didn't finish within {INSTALL_SECONDS // 60} minutes, so it was left: the folder "
                             "it goes to may be on a drive or network share that has gone.") from None

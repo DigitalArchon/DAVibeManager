@@ -52,6 +52,11 @@ class Progress:
             raise LetGo()
         self.at = time.monotonic()
 
+    def check(self) -> None:
+        """LetGo once it was let go, else nothing: for work given a time in all (it isn't told it is getting on)."""
+        if self.let_go:
+            raise LetGo()
+
 
 async def on_a_thread(fn: Callable, *args, what: str, stall: float | None = None):
     """fn(*args, progress) on a thread of its own (a daemon: nothing waits for it at exit), and what it returns or
