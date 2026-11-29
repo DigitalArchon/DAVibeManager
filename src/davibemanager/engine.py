@@ -448,11 +448,20 @@ class Engine:
             "apps": self.app_manager.apps(),
             "backups": self.backups.view(),
             "sync": self.sync.view(),
-            "app_homes": integrate_mod.detect(),
+            "app_homes": integrate_mod.detected(self._app_homes_changed),     # never asked here (flatpak)
             "network": self.network[-200:],
             "computer": {"os": _local_os(), "desktop": _desktop()},
             "autostart": tray_mod.autostart_path().exists(),
         }
+
+    def _app_homes_changed(self) -> None:
+        """integrate.detected found the homes for apps changed (on its own thread): the window redrawn."""
+        loop = self.loop
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self._changed)
+            except RuntimeError:
+                pass                    # the loop has closed: quitting
 
     def _config_view(self) -> dict:
         c = self.cfg.to_dict()

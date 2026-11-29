@@ -27,7 +27,10 @@ import hashlib
 import os
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
+from typing import Callable
 
 from . import appimage, omarchy, procs
 from .config import write_private
@@ -378,5 +381,41 @@ def choose(setting: str, install_dir: Path, icons_dir: Path):
 
 
 def detect() -> dict[str, bool]:
+    """Which homes for apps this computer has, asked now: Gear Lever's Flatpak is asked of flatpak (procs.run, up to
+    20 seconds)."""
     return {"gearlever": GearLever().available(), "shelly": Shelly().available(), "flatpak": bool(_which("flatpak")),
             "omarchy": omarchy.detect() is not None}
+
+
+# how long detect()'s answer is taken as it is, by the window's every redraw (detected)
+DETECT_SECONDS = 60.0
+_detect_lock = threading.Lock()
+_detected: tuple[float, dict[str, bool]] | None = None
+_detecting: threading.Thread | None = None
+
+
+def detected(then: Callable[[], None] | None = None) -> dict[str, bool]:
+    """detect()'s last answer, for the window's state, never asked on the caller's thread: until Nov 2026 every redraw
+    ran `flatpak info` on the event loop (20 seconds at most each time, with nothing kept). Asked again in the
+    background when DETECT_SECONDS old; `then` is called (on that thread) when the new answer differs. Until the
+    first one comes: what is known without asking flatpak (Gear Lever's Flatpak as not there)."""
+    global _detecting
+    with _detect_lock:
+        now = time.monotonic()
+        shown = _detected[1] if _detected else {
+            "gearlever": bool(_which("gearlever")), "shelly": Shelly().available(), "flatpak": bool(_which("flatpak")),
+            "omarchy": omarchy.detect() is not None}
+        if (_detected is None or now - _detected[0] >= DETECT_SECONDS) and not (_detecting and _detecting.is_alive()):
+            def ask() -> None:
+                global _detected
+                try:
+                    found = detect()
+                except Exception:  # noqa: BLE001 - asked again next time
+                    return
+                with _detect_lock:
+                    _detected = (time.monotonic(), found)
+                if then is not None and found != shown:
+                    then()
+            _detecting = threading.Thread(target=ask, daemon=True, name="davibemanager-app-homes")
+            _detecting.start()
+    return shown

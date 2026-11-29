@@ -241,3 +241,38 @@ def test_omarchys_caches_are_made_again_without_the_start_waiting(monkeypatch, t
         assert ran == ["gtk-update-icon-cache"]             # running, and nobody waits for it
     finally:
         gate.set()
+
+
+# --- the window's state asks nothing that can wait ---------------------------------------------------------------
+
+async def test_the_windows_state_doesnt_ask_flatpak(env, monkeypatch, tmp_path):
+    """Every redraw (each change, each WebSocket connect, /api/state) asked `flatpak info` whether Gear Lever was
+    there, on the event loop, 20 seconds at most each time, with nothing kept."""
+    engine, _, events = env
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    (tmp_path / "bin" / "flatpak").write_text("")
+    gate, asked = threading.Event(), []
+
+    def slow(argv, **kw):
+        asked.append(argv[1:2])
+        gate.wait(10)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+    monkeypatch.setattr(procs, "run", slow)
+    try:
+        started = time.monotonic()
+        for _ in range(3):
+            homes = engine.snapshot()["app_homes"]
+        assert time.monotonic() - started < 0.5
+        assert homes["flatpak"] and not homes["gearlever"]           # not known yet: not there
+        assert asked == [["info"]]                                   # asked once, in the background
+    finally:
+        gate.set()
+    deadline = time.monotonic() + 3
+    while not engine.snapshot()["app_homes"]["gearlever"] and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    assert engine.snapshot()["app_homes"]["gearlever"]
+    for _ in range(50):
+        if any(e["type"] == "state" for e in events):
+            break
+        await asyncio.sleep(0.02)
+    assert any(e["type"] == "state" for e in events)                 # the window told once it was found

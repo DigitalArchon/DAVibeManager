@@ -117,6 +117,7 @@ def no_real_app_homes(monkeypatch, tmp_path):
     from davibemanager import integrate, omarchy
 
     monkeypatch.setattr(omarchy, "_detected", None)
+    monkeypatch.setattr(integrate, "_detected", None)       # what an earlier test's computer had isn't this one's
 
     def which(name):
         fake = tmp_path / "bin" / name
