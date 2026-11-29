@@ -22,6 +22,7 @@ import tomllib
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlparse
 
 import tomli_w
@@ -611,7 +612,7 @@ def _on_disk(cfg: Config) -> dict:
 _SAVING = threading.Lock()          # one save at a time: the loop's, and a timer's or a thread's
 
 
-def write_private(path: Path, data: bytes | str, mode: int = 0o600) -> None:
+def write_private(path: Path, data: bytes | str, mode: int = 0o600, ready: Callable[[], None] | None = None) -> None:
     """`data` (bytes, or text as UTF-8) as the file `path`, whole or not at all, readable by this user alone. It is
     written to a temporary file of its own in the same folder (two saves never share one, and it is 0600 from the
     start: mkstemp), flushed to the disk, and only then renamed over `path`; then the folder is flushed, so the
@@ -620,7 +621,8 @@ def write_private(path: Path, data: bytes | str, mode: int = 0o600) -> None:
     two saves at once wrote into the same file (DA Toolkit's config.write_atomic). The one way every file that
     matters is written (the cross-app standard, Nov 2026): settings, chats, apps, builds' records, sync's state,
     the sandbox's wrapper. `mode`: another, for a file that must be run (0700) or read by the desktop (0644), set
-    before it is in place."""
+    before it is in place. `ready`: called just before the rename, which it stops by raising (a save on a thread
+    that was let go: folders.Progress.beat)."""
     if isinstance(data, str):
         data = data.encode("utf-8")
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -631,6 +633,8 @@ def write_private(path: Path, data: bytes | str, mode: int = 0o600) -> None:
             if mode != 0o600:
                 os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
+        if ready is not None:
+            ready()
         os.replace(name, path)
     except BaseException:
         try:
@@ -641,14 +645,17 @@ def write_private(path: Path, data: bytes | str, mode: int = 0o600) -> None:
     _flush_folder(path.parent)
 
 
-def put_in_place(tmp: Path, path: Path) -> None:
+def put_in_place(tmp: Path, path: Path, ready: Callable[[], None] | None = None) -> None:
     """A file written whole at `tmp` (in `path`'s folder, by a copy or another program), flushed to the disk and
-    only then renamed over `path`, the folder flushed after, as write_private does for what it writes itself."""
+    only then renamed over `path`, the folder flushed after, as write_private does for what it writes itself.
+    `ready`: as write_private's."""
     fd = os.open(tmp, os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+    if ready is not None:
+        ready()
     os.replace(tmp, path)
     _flush_folder(path.parent)
 

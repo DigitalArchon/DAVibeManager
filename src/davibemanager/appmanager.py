@@ -35,7 +35,7 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import appimage, apps, integrate, share, versions
+from . import appimage, apps, folders, integrate, share, versions
 from . import delivery as delivery_mod
 from .config import REBUILD, data_dir, put_in_place, spare_name
 from .conversation import Conversation, fence
@@ -116,6 +116,25 @@ def parse_summary(text: str) -> dict:
     importance = next((k for k in ("security", "recommended", "optional") if k in importance), "")
     body = re.split(r"^\W*SUMMARY\W*:", text, maxsplit=1, flags=re.I | re.M)[0].strip()
     return {"text": body, "summary": line("SUMMARY"), "security": security, "importance": importance}
+
+
+def _sha256(path: Path, beat) -> str:
+    """The file's sha256, `beat` called as it is read (folders.Progress.beat)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+            beat()
+    return h.hexdigest()
+
+
+def _copy(src: Path, dest: Path, beat) -> None:
+    """src copied to dest (made 0600), `beat` called at each piece written."""
+    with open(src, "rb") as fin, open(dest, "xb") as fout:
+        os.fchmod(fout.fileno(), 0o600)
+        while chunk := fin.read(1 << 20):
+            fout.write(chunk)
+            beat()
 
 
 class AppManager:
@@ -1349,33 +1368,45 @@ class AppManager:
         return next((did for did in [installed, *newest] if (builds.get(did) or {}).get("kind") == "appimage"
                      and builds[did].get("file")), "")
 
-    def export_appimage(self, app_id: str) -> dict:
+    def export_appimage(self, app_id: str, progress: folders.Progress | None = None) -> dict:
         """A copy of the app's AppImage in the user's Downloads folder, to run on another computer or
-        keep: the build as delivered (its checksum checked), under a name that says what it is."""
+        keep: the build as delivered (its checksum checked), under a name that says what it is. Off the event loop
+        only (export_appimage_async): it reads and copies a big file, into a folder that may be a network share."""
         a = self.app(app_id)
         did = self.export_build(a, {m["id"]: m for m in self.e.deliveries()})
         if not did:
             raise UserError(f"{a['name']} has no build to export yet: build it first.")
         d, meta = self.e._delivery(did)
         src = d / meta["file"]
-        if not src.is_file() or delivery_mod.sha256_file(src) != meta["sha256"]:
+        beat = progress.beat if progress is not None else (lambda: None)
+        if not src.is_file() or _sha256(src, beat) != meta["sha256"]:
             raise UserError("That build no longer matches what was delivered, so it isn't exported.")
-        folder = share.Sharing.folder()
+        folder = share.Sharing.saved_in()
         stem = f"{delivery_mod.safe_name(a['name'])}-{delivery_mod.safe_name(meta.get('version'), 'build')}-x86_64"
         dest, n = folder / f"{stem}.AppImage", 2
         while dest.exists():
             dest, n = folder / f"{stem}-{n}.AppImage", n + 1
         tmp = spare_name(dest)
         try:
-            shutil.copyfile(src, tmp)
+            _copy(src, tmp, beat)
             os.chmod(tmp, 0o755)
-            put_in_place(tmp, dest)                 # flushed, then renamed: a whole AppImage or none
+            put_in_place(tmp, dest, ready=beat)     # flushed, then renamed: a whole AppImage or none (none once let go)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
         self.e.log("appimage_exported", app=app_id, build=did, path=str(dest), sha256=meta["sha256"])
         return {"path": str(dest), "folder": str(folder), "name": dest.name, "size": dest.stat().st_size,
                 "version": meta.get("version", ""), "sha256": meta["sha256"]}
+
+    async def export_appimage_async(self, app_id: str) -> dict:
+        """export_appimage on a thread of its own, let go once the copy hasn't moved for folders.SHARE_SECONDS (Downloads
+        on a network share that has gone). Until Nov 2026 it was asyncio.to_thread's, waited for without a limit, and
+        quitting waited for it too."""
+        try:
+            return await folders.on_a_thread(self.export_appimage, app_id,
+                                             what=f"Your Downloads folder {share.Sharing.folder()}")
+        except folders.Stalled as e:
+            raise UserError(str(e)) from None
 
     def rollback(self, app_id: str) -> dict:
         a = self.app(app_id)

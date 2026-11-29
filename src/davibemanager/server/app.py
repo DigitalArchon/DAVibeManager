@@ -520,9 +520,9 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
                     await m.set_notes(app_id, notes)
                 except delivery_mod.DeliveryError as err:
                     raise UserError(str(err)) from None
-            return e.sharing.export(app_id)
+            return await e.sharing.export_async(app_id)     # saved off the loop (Downloads may be a share)
         elif action == "export-appimage":
-            return await asyncio.to_thread(m.export_appimage, app_id)      # a big file checked and copied
+            return await m.export_appimage_async(app_id)    # a big file checked and copied, off the loop, let go if stuck
         elif action == "reshare-later":
             m.reshare_later(app_id)
         elif action == "assistant":
@@ -658,7 +658,13 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         if body.get("export"):
             # a .vibe file or an AppImage just saved, shown in its folder
             p = Path(str(body["export"]))
-            if p.suffix not in (share_mod.SUFFIX, ".AppImage") or p.parent != e.sharing.folder() or not p.is_file():
+            if p.suffix not in (share_mod.SUFFIX, ".AppImage") or p.parent not in e.sharing.export_folders():
+                raise UserError("That isn't an app you exported.")
+            try:
+                there = await folders.is_file(str(p), what="Your Downloads folder")      # off the loop, with a limit
+            except OSError as err:
+                raise UserError(str(err)) from None
+            if not there:
                 raise UserError("That isn't an app you exported.")
             await asyncio.create_subprocess_exec("xdg-open", str(p.parent), env=host_env())
             return {"ok": True}

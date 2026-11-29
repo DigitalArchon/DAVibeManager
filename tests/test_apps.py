@@ -1227,3 +1227,31 @@ async def test_a_delivery_cancelled_midway_leaves_nothing_behind(gthumb, monkeyp
     await asyncio.gather(task, return_exceptions=True)
     assert sorted(p.name for p in delivery.root_dir().iterdir() if p.name.startswith("D")) == ["D1"]
     assert apps.load("gthumb")["builds"] == ["D1"]
+
+
+async def test_an_appimage_exported_to_a_downloads_that_stops_answering_is_let_go(gthumb, tmp_path, monkeypatch):
+    """The copy ran on asyncio.to_thread with no limit: waited for for good on a Downloads that is a share that has
+    gone, and quitting waited with it; and the file was put in place whenever the share answered again."""
+    import threading
+    import time as _time
+
+    from davibemanager import folders
+    engine, _, _, _ = gthumb
+    downloads = tmp_path / "home" / "Downloads"
+    downloads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(folders, "SHARE_SECONDS", 0.5)
+    gate, real = threading.Event(), appmanager._copy
+
+    def stuck(src, dest, beat):
+        gate.wait(10)
+        return real(src, dest, beat)
+    monkeypatch.setattr(appmanager, "_copy", stuck)
+    try:
+        started = _time.monotonic()
+        with pytest.raises(appmanager.UserError, match="didn't answer"):
+            await asyncio.wait_for(engine.app_manager.export_appimage_async("gthumb"), 5)
+        assert _time.monotonic() - started < 3
+    finally:
+        gate.set()
+    await asyncio.sleep(0.5)
+    assert list(downloads.iterdir()) == []                  # never put in place, nothing left behind

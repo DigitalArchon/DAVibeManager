@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from . import apps, sysinfo
+from . import apps, folders, sysinfo
 from .config import write_private
 from .conversation import fence
 from .llm import prompts
@@ -219,6 +219,20 @@ def exportable(a: dict) -> str:
     if not apps.read_file(a["id"], "build.sh").strip():
         return "It has no saved build script yet: it's made when it's next built."
     return ""
+
+
+def _save_into(a: dict, data: bytes, progress: folders.Progress | None) -> tuple[Path, Path]:
+    """A .vibe file of `a` saved in Downloads (Sharing.saved_in), under a name of its own: (it, its folder)."""
+    folder = Sharing.saved_in()
+    stem = "".join(ch if ch.isalnum() or ch in "._+-" else "-" for ch in a["name"]).strip("-.") or a["id"]
+    path, n = folder / f"{stem}{SUFFIX}", 2
+    while path.exists():
+        path, n = folder / f"{stem}-{n}{SUFFIX}", n + 1
+    if progress is not None:
+        progress.beat()
+    # whole or not at all; to be passed on, as readable as before; never put in place once let go
+    write_private(path, data, mode=0o644, ready=progress.beat if progress is not None else None)
+    return path, folder
 
 
 def pack(a: dict, exported: int | None = None) -> bytes:
@@ -557,17 +571,29 @@ class Sharing:
 
     @staticmethod
     def folder() -> Path:
-        """Where exports go: the user's Downloads folder (as their desktop names it), or home."""
+        """Where exports go: the user's Downloads folder, as their desktop names it (~/Downloads if it names none).
+        Never looked at here, on the event loop: it may be a network share (saved_in looks, off the loop)."""
         try:
             for line in (Path.home() / ".config/user-dirs.dirs").read_text().splitlines():
                 if line.startswith("XDG_DOWNLOAD_DIR="):
-                    p = Path(line.split("=", 1)[1].strip().strip('"').replace("$HOME", str(Path.home())))
-                    if p.is_dir():
-                        return p
+                    return Path(line.split("=", 1)[1].strip().strip('"').replace("$HOME", str(Path.home())))
         except OSError:
             pass
-        d = Path.home() / "Downloads"
-        return d if d.is_dir() else Path.home()
+        return Path.home() / "Downloads"
+
+    @staticmethod
+    def saved_in() -> Path:
+        """The folder an export is saved in: Downloads (folder) if it is there, else home. It looks at the folder, so
+        only off the event loop (folders.on_a_thread)."""
+        for d in (Sharing.folder(), Path.home() / "Downloads"):
+            if d.is_dir():
+                return d
+        return Path.home()
+
+    @staticmethod
+    def export_folders() -> tuple[Path, ...]:
+        """Every folder an export may have been saved in (saved_in)."""
+        return tuple(dict.fromkeys((Sharing.folder(), Path.home() / "Downloads", Path.home())))
 
     def preview(self, app_id: str) -> dict:
         """What a .vibe file of this app would hold, for the user to read (and correct) first: each change's
@@ -587,14 +613,26 @@ class Sharing:
                 "build_flags": outside.check(apps.read_file(a["id"], "build.sh"))[:8], "folder": str(self.folder())}
 
     def export(self, app_id: str) -> dict:
+        """The app as a .vibe file in Downloads (export_async for the window: this looks at the folder)."""
+        a, data = self._packed(app_id)
+        return self._exported(app_id, a, data, *_save_into(a, data, None))
+
+    async def export_async(self, app_id: str) -> dict:
+        """export, the file saved on a thread of its own, let go once Downloads hasn't answered for
+        folders.SHARE_SECONDS (a network share that has gone): until Nov 2026 it was saved on the event loop, flushed
+        to the disk there too."""
+        a, data = self._packed(app_id)
+        try:
+            saved = await folders.on_a_thread(_save_into, a, data, what=f"Your Downloads folder {self.folder()}")
+        except folders.Stalled as e:
+            raise ShareError(str(e)) from None
+        return self._exported(app_id, a, data, *saved)
+
+    def _packed(self, app_id: str) -> tuple[dict, bytes]:
         a = apps.save(lineage(self.e.app_manager.app(app_id)))      # its share id and revisions, kept from now on
-        data = pack(a)
-        folder = self.folder()
-        stem = "".join(ch if ch.isalnum() or ch in "._+-" else "-" for ch in a["name"]).strip("-.") or a["id"]
-        path, n = folder / f"{stem}{SUFFIX}", 2
-        while path.exists():
-            path, n = folder / f"{stem}-{n}{SUFFIX}", n + 1
-        write_private(path, data, mode=0o644)          # whole or not at all; to be passed on, as readable as before
+        return a, pack(a)
+
+    def _exported(self, app_id: str, a: dict, data: bytes, path: Path, folder: Path) -> dict:
         sig = signature(a)
         a = self.e.app_manager.app(app_id)
         apps.save({**a, "share": {**a["share"], "shared": [*[x for x in a["share"]["shared"] if x != sig], sig][-50:]}})

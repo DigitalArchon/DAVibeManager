@@ -557,3 +557,33 @@ async def test_a_file_that_couldnt_be_imported_isnt_made(gthumb, tmp_path):
     apps.write_file("gthumb", f"changes/{cid}.md", "x" * (share.MAX_TEXT + 1))
     with pytest.raises(share.ShareError, match="too big to share"):
         exported(engine, tmp_path)
+
+
+async def test_a_shared_app_saved_to_a_downloads_that_stops_answering_is_let_go(gthumb, tmp_path, monkeypatch):
+    """The .vibe file was written, and flushed to the disk, on the event loop."""
+    import threading
+    import time
+
+    from davibemanager import folders
+    engine, _, _, _ = gthumb
+    downloads = tmp_path / "home" / "Downloads"
+    downloads.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(folders, "SHARE_SECONDS", 0.5)
+    gate, real = threading.Event(), share.write_private
+
+    def stuck(*a, **k):
+        gate.wait(10)
+        return real(*a, **k)
+    monkeypatch.setattr(share, "write_private", stuck)
+    try:
+        started = time.monotonic()
+        with pytest.raises(share.ShareError, match="didn't answer"):
+            await asyncio.wait_for(engine.sharing.export_async("gthumb"), 5)
+        assert time.monotonic() - started < 3
+    finally:
+        gate.set()
+    await asyncio.sleep(0.5)
+    assert list(downloads.iterdir()) == []
+    monkeypatch.setattr(share, "write_private", real)
+    out = await engine.sharing.export_async("gthumb")       # answering again: saved as before
+    assert Path(out["path"]).parent == downloads and Path(out["path"]).is_file()

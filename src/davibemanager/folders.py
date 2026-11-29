@@ -63,7 +63,7 @@ async def on_a_thread(fn: Callable, *args, what: str, stall: float | None = None
     progress = Progress()
 
     def hand(ok: bool, value) -> None:
-        if not done.done():
+        if not done.done() and not progress.let_go:         # (let go: nobody waits for it, nothing of it is used)
             (done.set_result if ok else done.set_exception)(value)
 
     def work() -> None:
