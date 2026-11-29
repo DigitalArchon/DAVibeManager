@@ -2070,13 +2070,21 @@ class Engine:
                 self._set_workspace(state="building", step="Checking the sandbox…")
                 image = await podman.build_image(progress, source=source)
                 self._set_workspace(state="starting", step="Starting the sandbox…")
+                limit, began = asyncio.timeout(START_SECONDS), time.monotonic()
                 try:
-                    async with asyncio.timeout(START_SECONDS):
+                    async with limit:
                         st = await self._start_container(image)
                 except TimeoutError:
                     # Podman not answering (its storage on a share that has gone, a stuck conmon): until Nov 2026 each of
-                    # its dozen calls here waited out its own limit (two minutes, most), twice over, Reset refused
-                    raise _StartTimedOut(f"Podman didn't start the sandbox within {START_SECONDS // 60} minutes, so it "
+                    # its dozen calls here waited out its own limit (two minutes, most), twice over, Reset refused.
+                    # One call that ran out of its own time (podman.run's) says how long it was, not START_SECONDS
+                    if limit.expired():
+                        raise _StartTimedOut(f"Podman didn't start the sandbox within {START_SECONDS // 60} minutes, so "
+                                             "it was stopped. Restarting the computer often helps, or resetting the "
+                                             "sandbox (Settings).") from None
+                    spent = time.monotonic() - began
+                    waited = f"{spent:.0f} seconds" if spent < 90 else f"{round(spent / 60)} minutes"
+                    raise _StartTimedOut(f"Podman didn't answer within {waited} as it started the sandbox, so the start "
                                          "was stopped. Restarting the computer often helps, or resetting the sandbox "
                                          "(Settings).") from None
                 self._guard_sandbox()

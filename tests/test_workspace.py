@@ -922,3 +922,25 @@ async def test_resetting_stops_a_start_under_way_rather_than_wait_for_it(fake_sa
     monkeypatch.setattr(e, "start_workspace", lambda: restarted.append(1))
     await asyncio.wait_for(e.reset_workspace(), 3)
     assert starting.cancelled() and cleared and restarted
+
+
+async def test_a_start_whose_one_podman_call_ran_out_says_how_long_it_waited(fake_sandbox, tmp_path, monkeypatch):
+    """One podman call of the start running out of its own time (`podman start` is given two minutes) was caught as
+    the whole start's limit, and the window said Podman "didn't start the sandbox within 5 minutes" after two (seen
+    live on Fedora, Nov 2026, with `podman start` made to hang)."""
+    from davibemanager import engine as engine_mod
+    _, script = fake_sandbox
+    script["source"] = str(tmp_path / "gw")
+
+    async def ensure_running(name, image, gw, **kw):
+        await asyncio.sleep(0.2)
+        raise TimeoutError()                     # podman.run's own limit for that one call
+    monkeypatch.setattr(podman, "ensure_running", ensure_running)
+    monkeypatch.setattr(engine_mod, "START_SECONDS", 300)
+    e = await _engine(tmp_path)
+    await asyncio.wait_for(e._start_workspace(), 5)
+    error = e.workspace["error"]
+    assert e.workspace["state"] == "failed"
+    assert "within 5 minutes" not in error and "didn't answer" in error and "0 seconds" in error
+    await e.gateway.stop()
+
