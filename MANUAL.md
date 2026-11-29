@@ -39,11 +39,12 @@ with a space or a line break in it is refused, without being repeated back. The 
 the sandbox, which takes a few minutes. In Settings you can choose to have it start with your
 computer. With 4 GB of memory, set the sandbox to 2 GB and 2 CPUs (Settings → The sandbox).
 
-Started with your computer, the app may come up before your keyring is unlocked. A keyring that
-hasn't answered within two seconds (locked, waiting for a password nobody has typed yet) is taken
-as locked: the window opens all the same, says your key can't be read yet, and carries on by itself
-once the keyring opens (or when you press **Retry**). Nothing in the app ever waits on the keyring
-for longer than that.
+Started with your computer, the app may come up before your keyring is unlocked. It never asks a
+locked keyring for its password by itself (each such prompt stays on the screen until it is
+answered, after the app has gone too): the window opens all the same, says your key can't be read
+yet, and carries on by itself once the keyring opens. Press **Unlock** to have your desktop ask for
+the keyring's password, once. A keyring that hasn't answered within two seconds is taken as locked:
+nothing in the app ever waits on the keyring for longer than that.
 
 Using Anthropic, or another provider, instead of NanoGPT? Follow the first screen's link to
 **Settings → AI providers** ([below](#ai-providers)).

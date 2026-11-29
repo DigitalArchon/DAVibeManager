@@ -1,6 +1,8 @@
 """The keyring: only a secure one is ever used. Nothing here reaches the real keyring (conftest's is in
 memory, and these stand in for the backends the keyring library falls back to)."""
 
+import asyncio
+
 import keyring
 import pytest
 
@@ -420,3 +422,146 @@ async def test_the_window_is_drawn_while_the_keyring_waits_for_its_password(env,
     finally:
         backend.answer.set()
         creds.forget()
+
+
+# ---------------------------------------------------------------- a locked keyring isn't asked to unlock by itself
+
+class Prompting(MemoryKeyring):
+    """keyring's Secret Service backend over a collection that is `locked`: any call then raises the desktop's
+    unlock prompt (`prompts`), which stays up, queued behind the others, after the app has given up on it and quit
+    (KDE Wallet, GNOME Keyring), and waits for its password (`answer`). creds._state, standing in for the Locked
+    property, says what `locked` is (the `prompting` fixture): neither prompts."""
+
+    def __init__(self):
+        super().__init__()
+        self.prompts = []
+        self.locked = True
+        self.answer = threading.Event()
+
+    def _unlock(self, what):
+        if self.locked:
+            self.prompts.append(what)
+            self.answer.wait(30)
+            self.locked = False
+
+    def get_password(self, service, username):
+        self._unlock(("get", username))
+        return super().get_password(service, username)
+
+    def set_password(self, service, username, password):
+        self._unlock(("set", username))
+        super().set_password(service, username, password)
+
+    def delete_password(self, service, username):
+        self._unlock(("delete", username))
+        super().delete_password(service, username)
+
+
+@pytest.fixture
+def prompting(monkeypatch, memory_keyring):
+    backend = Prompting()
+    backend.store.update(memory_keyring.store)
+    keyring.set_keyring(backend)
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 0.3)
+    monkeypatch.setattr(creds, "_state", lambda b: (creds.LOCKED if b.locked else creds.OPEN) if b is backend
+                        else creds.UNKNOWN)
+    monkeypatch.setattr(creds, "_seen", [creds.UNKNOWN, float("-inf")])
+    creds.forget()
+    yield backend
+    backend.answer.set()
+    deadline = time.monotonic() + 5
+    while creds._asker is not None and creds._asker.current is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+async def test_the_start_and_the_wait_for_the_keyring_raise_no_prompt(env, prompting, monkeypatch):
+    """The start read the assistant's key, and the wait for the keyring asked again every 3 seconds for 15
+    minutes: each read of a locked KDE Wallet raised its prompt, which stayed after the app gave up on it (14
+    after 12 starts), and one cancelled was followed by the next."""
+    engine, _, _ = env
+    started = time.monotonic()
+    assert not engine.ready and "Your keyring is locked, so your Fake key can't be read" in engine.keyring_wait
+    assert engine.snapshot()["keyring_wait"]
+    for call in (lambda: creds.set_secret("provider", "Other", "sk-o"), lambda: creds.get_secret("x", "y"),
+                 lambda: creds.has_secret("x", "y")):
+        with pytest.raises(creds.Locked):
+            call()
+    with pytest.raises(creds.KeyringUnavailable, match="locked.*so nothing was changed"):
+        creds.delete_secret("provider", "Fake")
+    assert time.monotonic() - started < 1 and prompting.prompts == [] and creds.found_locked()
+    engine.start_workspace = lambda: None
+    waiting = asyncio.ensure_future(engine._wait_for_keyring(every=0.01))
+    await asyncio.sleep(0.1)
+    assert not waiting.done() and prompting.prompts == [], "looked at, never asked to unlock"
+    prompting.locked = False                                    # unlocked by the user, elsewhere
+    await asyncio.wait_for(waiting, 2)
+    assert engine.ready and prompting.prompts == []
+
+
+async def test_unlock_asks_for_its_password_once(env, prompting):
+    """What the user does may ask: Unlock on the keyring screen, Settings' providers, a backup."""
+    engine, _, _ = env
+    with creds.users_own():
+        await asyncio.to_thread(engine.ask_keyring_again)       # as POST /api/keyring/retry
+        assert prompting.prompts == [("get", "provider:Fake")]
+        started = time.monotonic()
+        with pytest.raises(creds.Unlocking, match="locked and asks for its password"):
+            creds.set_secret("provider", "Other", "sk-o")
+        with pytest.raises(UserError, match="asks for its password"):
+            engine.models.save_provider({"name": "Other", "base_url": "https://other.example/v1"}, "sk-other")
+        assert time.monotonic() - started < 0.2 and len(prompting.prompts) == 1, "never a second"
+    assert "locked and asks for its password" in engine.keyring_wait and creds.found_locked()
+    prompting.answer.set()                                      # its password given
+    deadline = time.monotonic() + 5
+    while creds._asker.current is not None and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    engine.retry_keyring()
+    assert engine.ready and not creds.found_locked()
+
+
+def test_a_keyring_with_no_collection_yet_holds_nothing_and_isnt_made_to_read(prompting, monkeypatch):
+    monkeypatch.setattr(creds, "_state", lambda b: creds.NONE)
+    with creds.users_own():
+        assert creds.get_secret("provider", "Fake") is None
+        creds.delete_secret("provider", "Fake")
+    with pytest.raises(creds.Locked):
+        creds.set_secret("provider", "Fake", "sk")
+    assert prompting.prompts == []
+
+
+def test_whether_it_is_locked_is_asked_without_unlocking_it(monkeypatch):
+    import secretstorage
+    from keyring.backends import SecretService
+    from secretstorage.exceptions import ItemNotFoundException
+
+    asked = []
+
+    class Bus:
+        def close(self):
+            asked.append("closed")
+
+    class Collection:
+        locked = True
+
+        def __init__(self, bus, path):
+            asked.append(path)
+            if path == "/gone":
+                raise ItemNotFoundException("No such object")
+
+        def is_locked(self):
+            return Collection.locked
+
+        def unlock(self):
+            raise AssertionError("never asked to unlock")
+
+    monkeypatch.setattr(secretstorage, "dbus_init", Bus)
+    monkeypatch.setattr(secretstorage, "Collection", Collection)
+    backend = SecretService.Keyring()
+    assert creds._state(backend) == creds.LOCKED
+    assert asked == [creds.DEFAULT_COLLECTION, "closed"]
+    Collection.locked = False
+    assert creds._state(backend) == creds.OPEN
+    backend.preferred_collection = "/gone"
+    assert creds._state(backend) == creds.NONE
+    asked.clear()
+    assert creds._state(MemoryKeyring()) == creds.UNKNOWN and asked == []

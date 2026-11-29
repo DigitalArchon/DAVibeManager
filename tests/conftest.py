@@ -67,6 +67,20 @@ def memory_keyring(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_secret_service(monkeypatch):
+    """Never ask the desktop's own Secret Service whether it is locked (creds._state): xvfb hides
+    windows only, the session bus is still the real one. A test asks a stand-in of its own."""
+    try:
+        import secretstorage
+    except ImportError:
+        return
+
+    def no_bus(*a, **k):
+        raise secretstorage.exceptions.SecretServiceNotAvailableException("not in tests")
+    monkeypatch.setattr(secretstorage, "dbus_init", no_bus)
+
+
+@pytest.fixture(autouse=True)
 def dumpable_test_run(monkeypatch):
     """app.main turns core dumps off for its process (no_core_dumps): here that would be the test run's own, for
     every test after it, and an undumpable process can't read its own /proc/self/environ, nor may the desktop portal

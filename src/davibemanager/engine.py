@@ -395,14 +395,17 @@ class Engine:
         deadline = time.monotonic() + for_up_to
         while time.monotonic() < deadline:
             await asyncio.sleep(every)
-            # asked off the loop (creds: within its limit), as it is now, whatever a redraw found lately
-            await asyncio.to_thread(self._ask_keyring_again)
+            # asked off the loop (creds: within its limit), as it is now, whatever a redraw found lately; a locked
+            # keyring is not asked to unlock (creds: its prompts would pile up, one every few seconds), only found
+            # open once the user has unlocked it, here (Unlock: creds.users_own) or elsewhere
+            await asyncio.to_thread(self.ask_keyring_again)
             if not self.keyring_wait:
                 break
         self.retry_keyring()
 
-    def _ask_keyring_again(self) -> None:
-        """The assistant's key read from the keyring now (a worker thread's: creds holds it to its limit)."""
+    def ask_keyring_again(self) -> None:
+        """The assistant's key read from the keyring now (a worker thread's: creds holds it to its limit). Inside
+        creds.users_own (Unlock), a locked keyring raises its prompt for the password."""
         prov = self.cfg.provider(self.cfg.settings.builder_provider)
         if prov is not None:
             try:

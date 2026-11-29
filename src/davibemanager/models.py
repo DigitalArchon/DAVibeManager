@@ -803,6 +803,9 @@ class Models:
             raise UserError("Set up the assistant first: add your NanoGPT key, or another provider (Settings).")
         try:
             stored = creds.get_secret("provider", prov.name)
+        except creds.Locked:
+            raise KeyringWait(f"Your keyring is locked, so your {prov.name} key can't be read until it is "
+                              "unlocked.") from None
         except creds.KeyringUnavailable as e:
             raise KeyringWait(f"Your keyring isn't open yet, so your {prov.name} key can't be read ({e}).") from None
         if not stored:

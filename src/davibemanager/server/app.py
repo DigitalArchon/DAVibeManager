@@ -28,6 +28,7 @@ from starlette.datastructures import Headers
 
 from .. import backup as backup_mod
 from .. import config as config_mod
+from .. import creds
 from .. import delivery as delivery_mod
 from .. import folders
 from .. import share as share_mod
@@ -290,25 +291,33 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     async def state(e: Engine = Depends(auth)):
         return e.snapshot()
 
+    # The user's own doing (creds.users_own): a locked keyring is asked for its password here, and nowhere the app
+    # asks by itself (the start, the wait for the keyring, a redraw, a backup made on schedule).
+
     @app.post("/api/keyring/retry")
     async def keyring_retry(e: Engine = Depends(auth)):
+        with creds.users_own():
+            await asyncio.to_thread(e.ask_keyring_again)       # its prompt raised, if locked: off the loop
         e.retry_keyring()
         return {"ok": True}
 
     @app.post("/api/setup")
     async def setup(body: dict, e: Engine = Depends(auth)):
-        await e.quick_setup(str(body.get("api_key", "")))
+        with creds.users_own():
+            await e.quick_setup(str(body.get("api_key", "")))
         return {"ok": True}
 
     @app.post("/api/providers")
     async def save_provider(body: dict, e: Engine = Depends(auth)):
-        e.save_provider(body.get("provider", {}), body.get("api_key") or None, body.get("original_name"),
-                        is_new=body.get("new") is True)
+        with creds.users_own():
+            e.save_provider(body.get("provider", {}), body.get("api_key") or None, body.get("original_name"),
+                            is_new=body.get("new") is True)
         return {"ok": True}
 
     @app.delete("/api/providers/{name}")
     async def delete_provider(name: str, e: Engine = Depends(auth)):
-        e.delete_provider(name)
+        with creds.users_own():
+            e.delete_provider(name)
         return {"ok": True}
 
     @app.get("/api/models")
@@ -601,14 +610,16 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     async def backup_now(body: dict | None = None, e: Engine = Depends(auth)):
         body = body or {}
         password = str(body.get("password") or "") or None
-        if password and body.get("save_password"):
-            e.backups.set_password(password)
-        out = await e.backups.backup(password)
+        with creds.users_own():
+            if password and body.get("save_password"):
+                e.backups.set_password(password)
+            out = await e.backups.backup(password)
         return {k: v for k, v in out.items() if k != "manifest"}
 
     @app.post("/api/backups/password")
     async def backup_password(body: dict, e: Engine = Depends(auth)):
-        e.backups.set_password(str(body.get("password") or "") or None)
+        with creds.users_own():
+            e.backups.set_password(str(body.get("password") or "") or None)
         return {"ok": True}
 
     @app.post("/api/backups/open-folder")
@@ -657,7 +668,8 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
     @app.post("/api/restore")
     async def restore(body: dict, e: Engine = Depends(auth)):
         path = backup_file(e, body)
-        out = await e.backups.restore(path, str(body.get("password") or ""))
+        with creds.users_own():
+            out = await e.backups.restore(path, str(body.get("password") or ""))
         if path.parent == upload_dir():
             path.unlink(missing_ok=True)
         return out

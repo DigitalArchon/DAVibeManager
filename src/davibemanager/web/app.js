@@ -1825,13 +1825,15 @@ async function showDelivery(did) {
 // building an app is many model calls: on a model paid per use it is real money on the user's key
 const COST_NOTE = "Answering questions costs little, but building an app takes the AI many steps: on a model paid per use, like Claude Opus, a simple fix can cost a few dollars and a big change $50 or more, and nobody can tell which it is until the AI has read the app's code: before a build, you can ask it to find out how big a change it is first. Set a spending limit on your API key with your provider (at nano-gpt.com for NanoGPT), so it can never go beyond what you're happy to spend.";
 
-// the key is in the keyring, which isn't open yet (just after login): wait for it, don't ask again
+// the key is in the keyring, which isn't open yet (just after login), or is locked: wait for it, don't ask
+// again. The app never asks a locked keyring for its password by itself (its prompts piled up, one for each
+// start): Unlock asks, once
 function keyringScreen() {
   return h("div", { class: "setup" },
     h("h2", {}, "Waiting for your keyring"),
-    h("p", {}, "Your API key is kept in your desktop's keyring (GNOME Keyring or KWallet), which isn't open yet. It usually opens a moment after you log in; if your desktop asks for the keyring's password, enter it. DA Vibe Manager carries on by itself as soon as it can read the key."),
+    h("p", {}, "Your API key is kept in your desktop's keyring (GNOME Keyring or KWallet), which isn't open yet. It usually opens a moment after you log in; if it stays locked, press Unlock and enter its password where your desktop asks for it. DA Vibe Manager carries on by itself as soon as it can read the key."),
     h("p", { class: "small muted" }, S.state.keyring_wait),
-    h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => guarded(() => api("POST", "/api/keyring/retry")) }, "Try again")));
+    h("div", { class: "actions" }, h("button", { class: "primary", onclick: () => guarded(() => api("POST", "/api/keyring/retry")) }, "Unlock")));
 }
 
 // the key is stored, but the app holds it back (the DA apps' standard: a key goes only to the address it was
