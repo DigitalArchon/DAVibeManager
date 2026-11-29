@@ -276,3 +276,36 @@ async def test_the_windows_state_doesnt_ask_flatpak(env, monkeypatch, tmp_path):
             break
         await asyncio.sleep(0.02)
     assert any(e["type"] == "state" for e in events)                 # the window told once it was found
+
+
+def test_the_tray_is_made_on_gtks_own_thread_not_the_one_that_asks():
+    """pywebview calls on_started on a thread of its own, and the tray (AppIndicator's objects, a Gtk.Menu) was made
+    there while GTK's thread set the window up: on Omarchy the app crashed as it started (SIGSEGV in GTK's theme set-up,
+    seen under gdb, Nov 2026). It is made on GTK's thread, the caller waiting for it TRAY_SECONDS at most."""
+    import queue
+
+    from davibemanager import app
+    gtk_jobs: queue.Queue = queue.Queue()
+    made_on = []
+
+    def gtk_main():
+        while (job := gtk_jobs.get()) is not None:
+            job()
+    gtk = threading.Thread(target=gtk_main, daemon=True)
+    gtk.start()
+    try:
+        tray = app.tray_on_gtk_thread(lambda: made_on.append(threading.current_thread()) or "tray", 5, gtk_jobs.put)
+        assert tray == "tray" and made_on == [gtk]
+    finally:
+        gtk_jobs.put(None)
+
+
+def test_a_tray_gtk_doesnt_make_in_time_isnt_waited_for_nor_made_later():
+    from davibemanager import app
+    later = []
+    made = []
+    started = time.monotonic()
+    assert app.tray_on_gtk_thread(lambda: made.append(1) or "tray", 0.2, later.append) is None
+    assert time.monotonic() - started < 2
+    later[0]()                                  # GTK's thread gets to it after all
+    assert made == []

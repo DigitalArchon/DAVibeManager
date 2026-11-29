@@ -331,6 +331,39 @@ def stop_on_signals(server) -> None:
 # how long the app's own server is given to start (its engine's start: the chats listed, the sandbox's start
 # begun, sync's tor begun), after which the app ends, saying so, rather than wait for good
 STARTUP_SECONDS = 60
+# how long the window's start waits for GTK's thread to make the tray (tray_on_gtk_thread)
+TRAY_SECONDS = 10.0
+
+
+def tray_on_gtk_thread(make, limit: float = TRAY_SECONDS, idle_add=None):
+    """What `make()` returns (the tray), made on GTK's own thread: None if GTK's thread hasn't made it within `limit`
+    seconds (then it isn't made later either), or making it failed. pywebview calls the window's on_started on a thread
+    of its own, and the tray (AppIndicator's objects, a Gtk.Menu) was made there, while GTK's thread was still setting
+    up the window: GTK isn't thread-safe, and on a desktop with a tray the app crashed as it started, in GTK's theme
+    and icon set-up (SIGSEGV in libgtk-3, about one start in six on Omarchy, Nov 2026)."""
+    if idle_add is None:
+        from gi.repository import GLib
+        idle_add = GLib.idle_add
+    done, lock, out = threading.Event(), threading.Lock(), {"late": False}
+
+    def run():
+        with lock:
+            if out["late"]:
+                return False                    # given up on: not made now
+            try:
+                out["tray"] = make()
+            except Exception as e:  # noqa: BLE001 - no tray, said as Python says it
+                print(f"The tray couldn't be made: {type(e).__name__}: {e}", file=sys.stderr)
+            finally:
+                done.set()
+        return False
+    idle_add(run)
+    if not done.wait(limit):
+        with lock:
+            out["late"] = True
+            if not done.is_set():
+                return None
+    return out.get("tray")
 
 
 def wait_until_started(server, thread: threading.Thread, limit: float = STARTUP_SECONDS) -> None:
@@ -573,8 +606,10 @@ def main(argv: list[str] | None = None) -> None:
                 desktop.show()
 
             def on_started():
-                desktop.tray = tray_mod.Tray(on_open=desktop.show, on_new_chat=new_chat, on_quit=quit_all)
-                if not desktop.tray.available:
+                # (pywebview calls this on a thread of its own: the tray is made on GTK's, tray_on_gtk_thread)
+                desktop.tray = tray_on_gtk_thread(
+                    lambda: tray_mod.Tray(on_open=desktop.show, on_new_chat=new_chat, on_quit=quit_all))
+                if not (desktop.tray and desktop.tray.available):
                     desktop.show()            # no tray to come back from: never start hidden
                 if shown.is_set():
                     desktop.show()
