@@ -296,7 +296,8 @@ then fetches from your distribution's own servers, as it always does.
 - **Your API key** is kept in your system's keyring (GNOME Keyring or KWallet), never in a file.
   Without a secure keyring the app keeps no key at all, rather than one in a plain file, and says
   what to install. Once read it is kept in memory while the app runs, so that a keyring that locks
-  itself again doesn't stop the assistant. It goes only to the provider it was entered for, with
+  itself again doesn't stop the assistant; a keyring that hasn't answered within two seconds is
+  taken as locked (nothing in the app waits on it), and asked again later. It goes only to the provider it was entered for, with
   your requests: the sandbox never holds it (the gateway adds it on the way out), and it isn't in any
   log, message or error. A key with a space, a line break or a character no key has in it is
   refused before anything is sent, without being repeated back.
@@ -664,7 +665,8 @@ core", and none of its memory in one), so neither a core file nor the system's c
 keeps a copy, and other programs of yours can't read its memory or its environment while it runs.
 (So the desktop's portal won't answer it either: where the desktop asks for the portal's file
 dialogs, the app window uses GTK's own. That setting is the app's alone: your browser, opened by
-the app or from a link in its window, and every other program it starts, the `podman exec` that
+the app or from a link in its window (with xdg-open, or the command your BROWSER names), and every
+other program it starts, the `podman exec` that
 starts the assistant in its sandbox included, get your environment as it was.)
 
 The window's file dialogs (attaching files, importing a `.vibe`, restoring a backup) leave your
