@@ -309,3 +309,31 @@ def test_a_tray_gtk_doesnt_make_in_time_isnt_waited_for_nor_made_later():
     assert time.monotonic() - started < 2
     later[0]()                                  # GTK's thread gets to it after all
     assert made == []
+
+
+async def test_a_look_asks_the_shares_server_not_only_the_clients_cache(tmp_path, monkeypatch):
+    """Right after an NFS or SMB share has gone, lstat and scandir are answered from the client's cache: a look that
+    only asked those said the folder was there, and Open started an app (Open the folder, a file manager) that then
+    hung on it (Fedora 44, Nov 2026). statvfs always goes to the server: a look asks it first, of each path."""
+    from davibemanager import folders
+    real = sys.executable
+    wrapper = tmp_path / "python-whose-statvfs-hangs"
+    # the share's server not answering: statvfs waits, while stat (the client's cache) answers at once
+    wrapper.write_text("#!/bin/sh\n"
+                       "while [ \"$1\" != \"-c\" ]; do shift; done; shift\n"
+                       f"exec {real} -I -S -c 'import os, sys, time\n"
+                       "os.statvfs = lambda p: time.sleep(30)\n"
+                       "src = sys.argv[1]; sys.argv = sys.argv[1:]\n"
+                       "exec(compile(src, \"look\", \"exec\"))' \"$@\"\n")
+    wrapper.chmod(0o755)
+    folder = tmp_path / "on-the-share"
+    folder.mkdir()
+    monkeypatch.setattr(folders, "SHARE_SECONDS", 1.0)
+    assert await folders.kind(str(folder)) == "folder"          # the real Python: there
+    monkeypatch.setattr(sys, "executable", str(wrapper))
+    started = time.monotonic()
+    with pytest.raises(folders.Stalled):
+        await folders.kind(str(folder))
+    with pytest.raises(folders.Stalled):
+        await folders.kind(str(folder / "not-there-yet"))       # the nearest folder that is: asked of it
+    assert time.monotonic() - started < 10

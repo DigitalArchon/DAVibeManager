@@ -100,7 +100,7 @@ async def look(script: str, *args: str, timeout: float | None = None):
     timeout = SHARE_SECONDS if timeout is None else timeout
     try:
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", "-S", "-X", "utf8", "-c", script, *args, stdin=asyncio.subprocess.DEVNULL,
+            sys.executable, "-I", "-S", "-X", "utf8", "-c", REACH + script, *args, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={})
     except OSError:
         return None                 # (no process to ask with: nothing known)
@@ -134,6 +134,24 @@ async def _end(proc) -> None:
         except asyncio.TimeoutError:
             pass
 
+
+# what `look` asks first, of every path it is given: the server of the share it is on. Right after a share has gone,
+# the client answers lstat and scandir from its cache for a while (NFS, SMB: 0.02 s, seen on Fedora 44, Nov 2026), and
+# a look that only asked those passed: Open started an app, and Open the folder a file manager, that then hung on it.
+# statvfs always goes to the server, so a share that has gone doesn't answer it (a path not there yet: the nearest
+# folder above it that is). Whatever it says otherwise is left to the look itself.
+REACH = r"""
+import os as _os, sys as _sys
+for _p in _sys.argv[1:]:
+    if _p.startswith("/"):
+        while _p != "/" and not _os.path.lexists(_p):
+            _p = _os.path.dirname(_p)
+        try:
+            _os.statvfs(_p)
+        except OSError:
+            pass
+del _os, _sys
+"""
 
 # what `look` is asked: each prints JSON
 LIST = r"""
