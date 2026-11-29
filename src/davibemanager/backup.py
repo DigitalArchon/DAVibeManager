@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import io
 import json
 import os
@@ -279,7 +280,16 @@ def write_backup(dest: Path, password: str, cfg: config.Config, sessions: Path |
     part = dest.with_name(dest.name + ".part")
     try:
         with open(part, "wb") as f:
-            os.fchmod(f.fileno(), 0o600)
+            try:
+                os.fchmod(f.fileno(), 0o600)
+            except OSError as e:
+                if e.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
+                    raise
+                # a folder whose files can't be made this user's alone (a desktop's gvfs share: Operation not
+                # supported). Until Nov 2026 the window got a bare "[Errno 95]" (and the API a 500)
+                raise BackupError(f"The backup folder {dest.parent} doesn't let DA Vibe Manager make the backup private "
+                                  "to you (readable by you alone), so nothing was written. Choose another backup folder "
+                                  "in Settings.") from None
             sealed = Sealed(f, password, {"created": manifest["created"], "app_version": __version__}, progress)
             with tarfile.open(fileobj=sealed, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                 def blob(name: str, text: bytes) -> None:

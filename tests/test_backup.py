@@ -563,3 +563,25 @@ async def test_a_backup_folder_that_answers_with_an_io_error_is_unreachable_and_
     view = engine.backups.view()
     assert view["unreachable"] is False and view["unreachable_why"] == ""
 
+
+async def test_a_backup_folder_that_cant_make_it_private_says_so_and_writes_nothing(env, tmp_path, monkeypatch):
+    """A desktop's gvfs share refuses fchmod (Operation not supported): the backup failed with a bare "[Errno 95]",
+    an HTTP 500 to the window (Fedora 44, Nov 2026). Its file is never made readable by others: nothing is written."""
+    import errno
+    engine, _, _ = env
+    an_app()
+    gvfs = tmp_path / "gvfs-share"
+    gvfs.mkdir()
+    engine.cfg.settings.backup_dir = str(gvfs)
+    real = os.fchmod
+
+    def refused(fd, mode):
+        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP))
+    monkeypatch.setattr(os, "fchmod", refused)
+    with pytest.raises(backup.BackupError, match="doesn't let DA Vibe Manager make the backup private to you") as e:
+        await engine.backups.backup(PASSWORD)
+    assert isinstance(e.value, UserError) and "nothing was written" in str(e.value)
+    assert list(gvfs.iterdir()) == []
+    monkeypatch.setattr(os, "fchmod", real)
+    out = await engine.backups.backup(PASSWORD)           # a folder that can: as before, 0600
+    assert (os.stat(out["path"]).st_mode & 0o777) == 0o600
