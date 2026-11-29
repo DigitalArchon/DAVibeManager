@@ -38,6 +38,11 @@ here first, then copied.
    body to 64 KB, a whole one to 32 MB, a line to 32 MB) and its JSON nested no deeper than
    secure_http.MAX_NESTING.
 
+An attestation is given ATTEST_SECONDS in all, on a thread of its own: the SDK's fetches each have
+a limit, the whole of them didn't, and a worker of asyncio.to_thread stuck in one was joined as
+the app quit, with no limit. One not done in time is refused, and what it brings later is dropped
+(Nov 2026).
+
 The attestation is redone once it is five minutes old, once more if the enclave says the key
 has changed, and whenever the technician asks (the top bar's "Click to re-check":
 `Enclave.current(fresh=True)`). Its age is read off a clock that runs on while the machine
@@ -61,6 +66,7 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 import time
 from dataclasses import asdict, dataclass
 from typing import AsyncIterator, Awaitable, Callable
@@ -81,6 +87,9 @@ RELAY_PATH = "/api/v1/private/tinfoil"
 ROUTER_REPO = "tinfoilsh/confidential-model-router"
 PRIVATE_HOSTS = frozenset({"nano-gpt.com", "api.nano-gpt.com"})
 MAX_AGE_SECONDS = 5 * 60
+# An attestation of the enclave, in all (bundle, Sigstore's records, the checks): as tinfoil_direct's
+# and tee.py's ATTEMPT_SECONDS
+ATTEST_SECONDS = 180.0
 TIMEOUT_SECONDS = 300.0
 PREFLIGHT_TIMEOUT_SECONDS = 30.0
 ENCLAVE_URL_HEADER = "X-Tinfoil-Enclave-Url"
@@ -283,6 +292,39 @@ def tinfoil_verify(relay: str, cache_secret: str, *, base_url: str | None = None
 Verifier = Callable[[str, str], Verified]
 
 
+async def on_own_thread(seconds: float, work: Callable[[], Verified], refusal: str) -> Verified:
+    """`work` on a daemon thread of its own, awaited without holding up the event loop for at most
+    `seconds`: what it returns or raised, or PrivateModeError(`refusal`) once the time is up.
+    Then, or when the wait is cancelled, the thread is left to finish on its own, and nothing it
+    brings is used. Not asyncio.to_thread: its workers are joined as Python exits, with no limit,
+    and asyncio.run waits minutes for them."""
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future = loop.create_future()
+
+    def settle(ok: bool, value) -> None:
+        if not done.done():
+            if ok:
+                done.set_result(value)
+            else:
+                done.set_exception(value)
+
+    def run() -> None:
+        try:
+            ok, value = True, work()
+        except Exception as e:  # noqa: BLE001 - handed to the caller
+            ok, value = False, e
+        try:
+            loop.call_soon_threadsafe(settle, ok, value)
+        except RuntimeError:
+            pass                        # the loop has closed: nobody to hand it to
+
+    threading.Thread(target=run, name="private-mode-attest", daemon=True).start()
+    try:
+        return await asyncio.wait_for(done, seconds)
+    except asyncio.TimeoutError:
+        raise PrivateModeError(refusal) from None
+
+
 class Enclave:
     """The attested enclave one provider seals to; re-attests when stale or rotated."""
 
@@ -317,7 +359,10 @@ class Enclave:
             if fresh or not kept:
                 self._verified = None
                 try:
-                    self._verified = await asyncio.to_thread(self._verifier, self.relay, self.cache_secret)
+                    self._verified = await on_own_thread(
+                        ATTEST_SECONDS, lambda: self._verifier(self.relay, self.cache_secret),
+                        f"the private model's enclave wasn't attested within {ATTEST_SECONDS / 60:g} minutes; "
+                        "nothing was sent")
                 except PrivateModeError:
                     raise
                 except Exception as e:  # noqa: BLE001 - the SDK's own errors
