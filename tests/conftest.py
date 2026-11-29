@@ -1,10 +1,17 @@
+import os
 import shutil
 import tempfile
 from pathlib import Path
 
-import keyring
-import pytest
-from keyring.backend import KeyringBackend
+# the keyring library's own choice of backend, made the first time it is asked (memory_keyring asks it, to put it
+# back after), is one that asks nothing of anyone: looking for the Secret Service had the test bus start a
+# gnome-keyring-daemon, which reached the user's own through GNOME_KEYRING_CONTROL (Nov 2026). Every test has its
+# memory keyring all the same, and a test that runs the app in a process of its own inherits this
+os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+
+import keyring  # noqa: E402
+import pytest  # noqa: E402
+from keyring.backend import KeyringBackend  # noqa: E402
 
 # the folders short_dir made for the test running, removed when it ends
 _SHORT_DIRS: list[Path] = []
