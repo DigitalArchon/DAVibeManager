@@ -286,3 +286,24 @@ async def test_a_removed_sandbox_isnt_made_again_at_launch_only_when_wanted(remo
     from davibemanager.engine import Engine
     Engine.start_workspace(engine)                  # the user wants it: the marker goes
     assert not engine._removed_marker().exists()
+
+
+async def test_an_install_as_administrator_can_be_cancelled(no_podman, monkeypatch):
+    """The install of Podman (and Omarchy's packages, and Podman's uninstall) ran as administrator with no Cancel in
+    the window, given up to 25 minutes. Its Cancel stops it as hostrun stops one: root's side ends its whole group."""
+    engine, state, started, _ = no_podman
+    seen = {}
+
+    async def run(command, *, as_root=False, timeout=0, cancel=None):
+        seen["cancel"] = cancel
+        await cancel.wait()                                  # an install that takes its time, until cancelled
+        return hostrun.RunResult(None, "Unpacking podman…\n", False, 5.0, still_running=False)
+    monkeypatch.setattr(hostrun, "run", run)
+    with pytest.raises(UserError, match="Nothing is being installed"):
+        engine.cancel_admin("podman")
+    engine.install_podman()
+    await wait_for(lambda: seen, "the install")
+    engine.cancel_admin("podman")
+    await wait_for(lambda: engine._podman_install.get("state") == "failed", "the cancel")
+    assert "was cancelled" in engine._podman_install["error"] and not started
+    assert engine._admin_cancel == {}

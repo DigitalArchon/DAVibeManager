@@ -1862,7 +1862,8 @@ function podmanBox(p) {
   const docs = h("a", { href: "https://podman.io/docs/installation", target: "_blank", rel: "noopener noreferrer" }, "Podman's install guide");
   let how;
   if (ins.state === "installing") {
-    how = [h("div", {}, h("span", { class: "spinner" }), " Installing… This can take a few minutes."),
+    how = [h("div", {}, h("span", { class: "spinner" }), " Installing… This can take a few minutes.",
+      h("button", { class: "small ghost", onclick: () => guarded(() => api("POST", "/api/admin/cancel", { what: "podman" })) }, "Cancel")),
       h("div", { class: "small muted" }, "If your computer asks for your password, that's this install.")];
   } else if (p.can_install) {
     how = [h("div", { class: "small muted" }, "This runs, as administrator:"), h("pre", { class: "small mono cmd" }, p.command),
@@ -1904,7 +1905,8 @@ function omarchyBox(o) {
     const list = (setup?.missing || []).map((m) => h("li", {}, h("code", {}, m.package), ` ${m.for}`));
     let how;
     if (ins.state === "installing") {
-      how = [h("div", {}, h("span", { class: "spinner" }), " Installing…"),
+      how = [h("div", {}, h("span", { class: "spinner" }), " Installing…",
+        h("button", { class: "small ghost", onclick: () => guarded(() => api("POST", "/api/admin/cancel", { what: "omarchy" })) }, "Cancel")),
         h("div", { class: "small muted" }, "If Omarchy asks for your password, that's this install.")];
     } else if (setup?.can_install) {
       how = [h("div", { class: "small muted" }, "This runs, as administrator:"), h("pre", { class: "small mono cmd" }, setup.command),
@@ -3053,6 +3055,7 @@ function removalSettings(r, w) {
   const also = h("input", { type: "checkbox" });
   let status = null;
   if (st.state === "removing") status = h("div", { class: "small" }, h("span", { class: "spinner" }), ` ${st.step || "Removing…"}`,
+    st.command ? h("button", { class: "small ghost", onclick: () => guarded(() => api("POST", "/api/admin/cancel", { what: "removal" })) }, "Cancel") : null,
     st.podman ? h("div", { class: "small muted" }, "If your computer asks for your password, that's Podman's uninstall.") : null);
   else if (st.state === "failed") status = h("div", { class: "err small" }, st.error,
     st.output ? h("details", {}, h("summary", {}, "What it printed"), h("pre", { class: "small mono" }, st.output)) : null);

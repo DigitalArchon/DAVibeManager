@@ -450,6 +450,12 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         e.install_podman()
         return {"ok": True}
 
+    @app.post("/api/admin/cancel")
+    async def admin_cancel(body: dict, e: Engine = Depends(auth)):
+        """Cancel an install (or Podman's uninstall) running as administrator: "podman", "omarchy" or "removal"."""
+        e.cancel_admin(str(body.get("what") or ""))
+        return {"ok": True}
+
     @app.post("/api/omarchy/{action}")
     async def omarchy_action(action: str, e: Engine = Depends(auth)):
         """On Omarchy: install what it lacks (omarchy.py), as administrator, or put this app in its menu."""

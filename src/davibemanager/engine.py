@@ -275,6 +275,7 @@ class Engine:
         self._podman_install: dict = {}       # installing Podman from the window: {"state": "installing" | "failed", ...}
         self._omarchy_install: dict = {}      # the same, for what Omarchy lacks (omarchy.py)
         self._removal: dict = {}              # removing the sandbox (and Podman) from Settings: {"state": ...}
+        self._admin_cancel: dict[str, asyncio.Event] = {}   # "podman" | "omarchy" | "removal" -> its Cancel, while it runs
         self._told_podman = False
         self.workspace: dict = {"state": "stopped"}
         self._workspace_task: asyncio.Task | None = None
@@ -2161,14 +2162,34 @@ class Engine:
         self._changed()
         self._spawn(self._install_podman(p))
 
-    async def _install_as_admin(self, command: str, what: str = "install") -> tuple[str, str]:
+    def cancel_admin(self, which: str) -> None:
+        """The Cancel of an install (or uninstall) run as administrator: "podman", "omarchy" or "removal". It ends
+        the command as hostrun stops one (root's side ends its whole group), within a few seconds. Until Nov 2026
+        there was none: the window waited for it, its time limit up to 25 minutes."""
+        cancel = self._admin_cancel.get(which)
+        if cancel is None:
+            raise UserError("Nothing is being installed now.")
+        cancel.set()
+
+    async def _install_as_admin(self, command: str, what: str = "install", which: str = "") -> tuple[str, str]:
         """Run one of the app's own fixed install (or uninstall) commands as administrator (the desktop asks
-        for the password). Returns ("", its output) when it finished, else (what went wrong, its output)."""
+        for the password). Returns ("", its output) when it finished, else (what went wrong, its output).
+        `which`: the name its Cancel goes by (cancel_admin), while it runs."""
+        cancel = asyncio.Event()
+        if which:
+            self._admin_cancel[which] = cancel
         try:
-            res = await hostrun.run(command, as_root=True, timeout=self.PODMAN_INSTALL_TIMEOUT)
+            res = await hostrun.run(command, as_root=True, timeout=self.PODMAN_INSTALL_TIMEOUT, cancel=cancel)
         except OSError as e:
             return f"It couldn't be started: {e}", ""
+        finally:
+            if self._admin_cancel.get(which) is cancel:
+                self._admin_cancel.pop(which, None)
         out = redact(res.output)[0] if res.output else ""
+        if cancel.is_set():
+            app_log("admin_cancelled", command=command, seconds=res.seconds)
+            return (f"The {what} was cancelled. If it had begun, your system's package manager may need to finish what "
+                    "it started: run the same command again, or in a terminal."), out
         if res.timed_out:
             return f"The {what} took too long and was stopped.", out
         if res.exit_code == 126:
@@ -2184,7 +2205,7 @@ class Engine:
 
     async def _install_podman(self, p: dict) -> None:
         app_log("podman_install", command=p["command"])
-        error, out = await self._install_as_admin(p["command"])
+        error, out = await self._install_as_admin(p["command"], which="podman")
         if error:
             return self._podman_failed(error, out)
         still = podmansetup.missing()
@@ -2234,7 +2255,7 @@ class Engine:
 
     async def _install_omarchy_setup(self, p: dict) -> None:
         app_log("omarchy_setup", command=p["command"])
-        error, out = await self._install_as_admin(p["command"])
+        error, out = await self._install_as_admin(p["command"], which="omarchy")
         still = omarchy.missing()
         if not error and still:
             error = f"It finished, but {', '.join(still)} still isn't there."
@@ -2392,7 +2413,7 @@ class Engine:
             self._removal = {"state": "removing", "step": "Uninstalling Podman…", "podman": True, "command": p["command"]}
             self._changed()
             app_log("podman_uninstall", command=p["command"])
-            error, out = await self._install_as_admin(p["command"], what="uninstall")
+            error, out = await self._install_as_admin(p["command"], what="uninstall", which="removal")
             # what was uninstalled is what the app had installed: passt alone, beside the user's own Podman,
             # leaves Podman there, as it should
             if not error and "podman" in p["packages"] and shutil.which("podman"):
