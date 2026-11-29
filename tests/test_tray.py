@@ -107,5 +107,38 @@ def test_a_notification_names_the_apps_own_desktop_entry(monkeypatch):
     glib = types.SimpleNamespace(get_prgname=lambda: "davibemanager", Variant=lambda kind, v: (kind, v))
     monkeypatch.setitem(sys.modules, "gi", types.SimpleNamespace(require_version=lambda *a: None))
     monkeypatch.setitem(sys.modules, "gi.repository", types.SimpleNamespace(GLib=glib, Notify=notify))
-    assert tray.notify("Built", "Ready") is True and shown
+    assert tray._show("Built", "Ready") is True and shown
     assert hints["desktop-entry"] == ("s", "davibemanager")
+
+
+def test_a_notification_is_shown_off_the_thread_that_asked(monkeypatch):
+    """libnotify waits for the notification service's answer over D-Bus, up to 25 seconds where it doesn't come: it
+    was shown on the event loop, which the window, the gateway and every podman call share. One stuck holds up the
+    next few, never the caller; more than a few waiting are dropped."""
+    import threading
+    import time
+
+    import queue
+    gate, picked, shown = threading.Event(), threading.Event(), []
+
+    def show(title, body):
+        picked.set()
+        gate.wait(10)
+        shown.append(title)
+        return True
+    monkeypatch.setattr(tray, "_show", show)
+    monkeypatch.setattr(tray, "_NOTES", queue.Queue(maxsize=2))
+    monkeypatch.setattr(tray, "_notifier", None)
+    try:
+        started = time.monotonic()
+        taken = [tray.notify("n0", "")]
+        assert picked.wait(3)                                          # the desktop doesn't answer this one
+        taken += [tray.notify(f"n{i}", "") for i in range(1, 5)]
+        assert time.monotonic() - started < 0.5
+        assert taken[:3] == [True, True, True] and taken[-1] is False   # one being shown, two waiting, the rest dropped
+    finally:
+        gate.set()
+    deadline = time.monotonic() + 3
+    while len(shown) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert shown == ["n0", "n1", "n2"]

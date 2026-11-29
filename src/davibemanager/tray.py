@@ -18,6 +18,7 @@ makes no copy of this one's exit: it runs, unfound by later launches.
 from __future__ import annotations
 
 import os
+import queue
 import socket
 import struct
 import sys
@@ -176,7 +177,36 @@ class Tray:
             self._icon.set_tooltip_text("DA Vibe Manager: waiting for you" if on else "DA Vibe Manager")
 
 
+# notifications waiting for the notifier's thread: a few at most (it may be stuck on one the desktop doesn't answer)
+_NOTES: queue.Queue = queue.Queue(maxsize=8)
+_notifier: threading.Thread | None = None
+_notifier_lock = threading.Lock()
+
+
 def notify(title: str, body: str) -> bool:
+    """A desktop notification, handed to a thread of its own that shows it (libnotify): whether it was taken (not
+    when a few are still waiting, behind one the desktop doesn't answer). Until Nov 2026 it was shown on the thread
+    that asked, the event loop's: libnotify asks the notification service over D-Bus and waits for its answer, up
+    to D-Bus's 25 seconds where it doesn't come, with the window, the gateway and every podman call waiting too."""
+    global _notifier
+    with _notifier_lock:
+        if _notifier is None or not _notifier.is_alive():
+            _notifier = threading.Thread(target=_show_notes, daemon=True, name="davibemanager-notify")
+            _notifier.start()
+    try:
+        _NOTES.put_nowait((title, body))
+    except queue.Full:
+        return False            # a missed notification is no reason to wait
+    return True
+
+
+def _show_notes() -> None:
+    while True:
+        title, body = _NOTES.get()
+        _show(title, body)
+
+
+def _show(title: str, body: str) -> bool:
     """A desktop notification (libnotify): whether it was shown (not when there's no notification service)."""
     try:
         import gi
