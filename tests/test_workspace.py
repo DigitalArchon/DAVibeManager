@@ -814,9 +814,59 @@ async def test_what_the_app_runs_in_the_sandbox_is_stopped_there_when_it_runs_ou
     await podman.exec_root("dvm-x", ["apt-get", "update"], timeout=1800)
     await podman.exec_mirror("dvm-x", ["sh", "-c", "x"], timeout=20)
     agent, root, mirror = no_real_podman[0], no_real_podman[1], no_real_podman[-1]
-    assert agent[agent.index("dvm-x") + 1:] == ["/usr/bin/timeout", "--kill-after=7.5", "105", "git", "fetch"]
-    assert root[root.index("dvm-x") + 1:] == ["/usr/bin/timeout", "--kill-after=7.5", "1785", "apt-get", "update"]
+    # (a long one through Ender's wrapper, which only notes its timeout's process id, then is it: exec)
+    assert agent[-5:] == ["/usr/bin/timeout", "--kill-after=7.5", "105", "git", "fetch"]
+    assert agent[agent.index("dvm-x") + 1:][:3] == ["/bin/sh", "-c", podman.Ender.WRAP]
+    assert root[-5:] == ["/usr/bin/timeout", "--kill-after=7.5", "1785", "apt-get", "update"]
     assert mirror[mirror.index("dvm-x") + 1:] == ["/usr/bin/timeout", "--kill-after=2", "16", "sh", "-c", "x"]
+
+
+async def test_a_command_stopped_here_is_ended_in_the_container_too(no_real_podman, monkeypatch):
+    """Stopping `podman exec` (Stop, a rebuild stopped) doesn't end what it ran in the container: a carry, a build
+    or a mirror fetch went on there until its own limit (half an hour, three hours), and a cancelled fetch held the
+    mirror's lock for the next. It is asked to end there now, as the user it ran as, and nothing waits for that."""
+    real = podman.run
+    asked = []
+
+    async def run(argv, **kw):
+        if "kill -TERM" in " ".join(argv):
+            asked.append(argv)
+            return 0, ""
+        if podman.OWN_MIRRORS in argv:
+            return 0, ""                            # (the mirrors' folder, made the mirrors user's first)
+        return await real(["sleep", "5"], ended=kw.get("ended"), timeout=kw.get("timeout", 120))
+    monkeypatch.setattr(podman, "run", run)
+    for call, user in ((podman.exec_agent("dvm-x", ["git", "fetch"], timeout=1800), "1000:1000"),
+                       (podman.exec_root("dvm-x", ["apt-get", "update"], timeout=1800), "0"),
+                       (podman.exec_mirror("dvm-x", ["git", "fetch"], timeout=1800), podman.MIRROR_USER)):
+        task = asyncio.ensure_future(call)
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.05)
+        end = asked[-1]
+        assert end[end.index("-u") + 1] == user and end[end.index("-u") + 2] == "dvm-x"
+        assert end[-1].startswith("/tmp/.dvm-exec-")
+    assert len(asked) == 3
+
+
+def test_the_wrapper_notes_the_commands_own_process_id(tmp_path):
+    """What Ender's wrapper writes is the id of the command's `timeout` itself (exec keeps it), which ends its group."""
+    import subprocess
+    ender = podman.Ender("dvm-x", "1000:1000")
+    ender.pidfile = str(tmp_path / "pid")
+    proc = subprocess.Popen(ender.wrapped(["sleep", "5"]))
+    try:
+        for _ in range(100):
+            if (tmp_path / "pid").exists() and (tmp_path / "pid").read_text().strip():
+                break
+            time.sleep(0.02)
+        assert int((tmp_path / "pid").read_text()) == proc.pid
+        subprocess.run(["/bin/sh", "-c", podman.Ender.END, "sh", ender.pidfile], check=True)
+        assert proc.wait(3) != 0 and not (tmp_path / "pid").exists()
+    finally:
+        proc.kill()
 
 
 async def test_input_for_a_command_that_ended_without_reading_it_isnt_an_error_of_its_own():

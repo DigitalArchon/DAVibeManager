@@ -25,7 +25,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 from urllib.parse import urlparse
 
 from .. import podmansetup, procs
@@ -147,11 +147,19 @@ def _ca_bundle() -> str:
     raise PodmanError("No CA certificate bundle found on this system (needed to build the workspace image).")
 
 
+# what ends a command in a container after its `podman exec` was stopped (Ender), until it has: kept here so that
+# it runs to its end though nothing waits for it
+_ENDING: set[asyncio.Task] = set()
+
+
 async def run(argv: list[str], *, timeout: float = 120, input: bytes | None = None,
-              on_line: Callable[[str], None] | None = None, env: dict[str, str] | None = None) -> tuple[int, str]:
+              on_line: Callable[[str], None] | None = None, env: dict[str, str] | None = None,
+              ended: Callable[[], Awaitable[None]] | None = None) -> tuple[int, str]:
     """Run a podman command; returns (exit code, combined output). `env`: set for it, besides the
     environment as it was before this app changed it for itself (hostenv.host_env: GTK_USE_PORTAL=0 and
-    the like are this process's alone, as every program the app starts gets them back)."""
+    the like are this process's alone, as every program the app starts gets them back). `ended`: what ends,
+    in the container, what a `podman exec` ran once it is stopped here (cancelled, or out of time), started then
+    and not waited for (Ender)."""
     proc = await asyncio.create_subprocess_exec(
         *argv, stdin=asyncio.subprocess.PIPE if input is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=host_env(**(env or {})))
@@ -207,6 +215,10 @@ async def run(argv: list[str], *, timeout: float = 120, input: bytes | None = No
         if os.path.basename(argv[0]) == "podman":
             out[:] = [line for line in out if not _PODMAN_LOG.match(line)]
     except (asyncio.TimeoutError, asyncio.CancelledError):
+        if ended is not None and proc.returncode is None:
+            task = asyncio.ensure_future(ended())
+            _ENDING.add(task)
+            task.add_done_callback(lambda t: (_ENDING.discard(t), t.cancelled() or t.exception()))
         if proc.returncode is None:
             proc.kill()
             # proc.wait() ends only once every pipe is closed too, and something the command started
@@ -691,13 +703,50 @@ async def prune_images(keep: str) -> list[str]:
     return removed
 
 
-def bounded(argv: list[str], timeout: float) -> list[str]:
+def bounded(argv: list[str], timeout: float, ender: "Ender | None" = None) -> list[str]:
     """A command in the container with a time limit of its own, a little inside the app's: stopping `podman
     exec` (the app's limit) doesn't stop what it runs in the container, so a clone or apt-get that ran out
     of time would otherwise go on there (holding the dpkg lock, writing a mirror the next try writes too).
-    GNU timeout ends the command's whole process group: TERM, then KILL."""
+    GNU timeout ends the command's whole process group: TERM, then KILL. With an `ender`, the command's
+    `timeout` writes its process id where the ender finds it, so that it can be ended there sooner."""
     margin = min(15.0, max(2.0, timeout * 0.2))
-    return ["/usr/bin/timeout", f"--kill-after={margin / 2:g}", f"{timeout - margin:g}", *argv]
+    limited = ["/usr/bin/timeout", f"--kill-after={margin / 2:g}", f"{timeout - margin:g}", *argv]
+    return ender.wrapped(limited) if ender is not None else limited
+
+
+# a command given longer than this in a container can be ended there when its `podman exec` is stopped (Ender)
+ENDABLE_AFTER = 30.0
+
+
+class Ender:
+    """What ends a command the app runs in a container once its `podman exec` is stopped (the user's Stop, a rebuild
+    stopped, the app's own limit): podman doesn't end what an exec ran when the exec is killed, so until Nov 2026 a
+    cancelled carry, build or mirror fetch went on in the container until its own limit (half an hour, three hours),
+    and a fetch cancelled held the mirror's lock (`flock -w 1800`) for the next one. The command's own `timeout`
+    writes its process id to a file of its own in the container's /tmp first (wrapped: exec keeps the id), and
+    `end` asks it to stop (TERM: it ends the command's whole process group, then KILL), as the user it ran as."""
+
+    WRAP = '{ echo "$$" > "$0"; } 2>/dev/null; exec "$@"'
+    END = 'p=$(cat "$1" 2>/dev/null) && [ -n "$p" ] && kill -TERM "$p" 2>/dev/null; rm -f "$1"'
+
+    def __init__(self, name: str, user: str, extra: tuple[str, ...] = ()):
+        import secrets
+        self.name, self.user, self.extra = name, user, extra
+        self.pidfile = f"/tmp/.dvm-exec-{secrets.token_hex(8)}"
+
+    def wrapped(self, argv: list[str]) -> list[str]:
+        return ["/bin/sh", "-c", self.WRAP, self.pidfile, *argv]
+
+    async def end(self) -> None:
+        try:
+            await run([podman(), "exec", *self.extra, "-u", self.user, self.name, "/bin/sh", "-c", self.END, "sh",
+                       self.pidfile], timeout=15)
+        except (OSError, PodmanError, asyncio.TimeoutError):
+            pass                        # (its own limit ends it all the same)
+
+
+def _ender(name: str, user: str, timeout: float, extra: tuple[str, ...] = ()) -> "Ender | None":
+    return Ender(name, user, extra) if timeout > ENDABLE_AFTER else None
 
 
 async def exec_root(name: str, argv: list[str], *, timeout: float = 1800,
@@ -706,8 +755,9 @@ async def exec_root(name: str, argv: list[str], *, timeout: float = 1800,
     container itself has no capabilities, so this exec is given root's, within its user namespace.
     Its PATH and HOME are root's own: the image's PATH starts with the agent's ~/.local/bin, where an
     "apt-get", "git" or "sh" of the agent's would otherwise run as root."""
-    return await run([podman(), "exec", "--privileged", "-u", "0", "-w", "/", *ROOT_ENV, name, *bounded(argv, timeout)],
-                     timeout=timeout, on_line=on_line)
+    ender = _ender(name, "0", timeout)
+    return await run([podman(), "exec", "--privileged", "-u", "0", "-w", "/", *ROOT_ENV, name,
+                      *bounded(argv, timeout, ender)], timeout=timeout, on_line=on_line, ended=ender and ender.end)
 
 
 # the agent's own folders: their tops belong to it. A volume made empty gets that from the image; one
@@ -732,8 +782,10 @@ async def exec_agent(name: str, argv: list[str], *, timeout: float = 120, input:
     AGENT_ENV (and `env`), from / (a repository the agent made of /work would otherwise be read for
     its settings)."""
     extra = [a for k, v in (env or {}).items() for a in ("-e", f"{k}={v}")]
+    ender = _ender(name, "1000:1000", timeout)
     return await run([podman(), "exec", *(["-i"] if input is not None else []), "-w", "/", *AGENT_ENV, *extra, name,
-                      *bounded(argv, timeout)], timeout=timeout, input=input, on_line=on_line)
+                      *bounded(argv, timeout, ender)], timeout=timeout, input=input, on_line=on_line,
+                     ended=ender and ender.end)
 
 
 # The mirrors' folder made the mirrors user's. Podman gives a new volume to the container's user (the
@@ -762,9 +814,10 @@ async def exec_mirror(name: str, argv: list[str], *, timeout: float = 1800) -> t
     rc, out = await own_mirrors(name)
     if rc != 0:
         return rc, out
+    ender = _ender(name, MIRROR_USER, timeout)
     return await run([podman(), "exec", "-u", MIRROR_USER, "-w", "/", "-e", f"PATH={SYSTEM_PATH}",
                       "-e", f"HOME={MIRROR_HOME}", "-e", "GIT_CONFIG_GLOBAL=/dev/null", "-e", "GIT_TERMINAL_PROMPT=0",
-                      name, *bounded(argv, timeout)], timeout=timeout)
+                      name, *bounded(argv, timeout, ender)], timeout=timeout, ended=ender and ender.end)
 
 
 async def put_file(name: str, path: str, data: bytes) -> None:
