@@ -1128,6 +1128,13 @@ class Engine:
             self._about[parts] = sysinfo.gather(parts)
         return self._about[parts]
 
+    async def _about_read(self) -> None:
+        """about_computer read, if it isn't yet, on a worker thread: it runs lspci and systemd-detect-virt (five
+        seconds each at most), which a chat's first turn ran on the event loop until Nov 2026."""
+        parts = tuple(x for x in sysinfo.PARTS if x in self.cfg.settings.share_about)
+        if parts not in self._about:
+            await asyncio.to_thread(self.about_computer, list(parts))
+
     def _with_about(self, content: str) -> str:
         """The message, after what the user shares about this computer when this chat's session hasn't
         had it yet (or had something else). The user's message shows what went with it."""
@@ -1303,8 +1310,6 @@ class Engine:
             self.conv.privacy = record
             self.conv.save()
         builder = self._ensure_builder()
-        if prepare is None:
-            content = self._with_about(content)
         first = note and prepare is None and not self.conv.session and (
             self.conv.mode == "app" or (self.conv.mode == "computer" and self.conv.app))
         after_reset = prepare is None and self.conv.after_reset and bool(self.conv.session)
@@ -1323,6 +1328,9 @@ class Engine:
             try:
                 if prepare is not None or first or after_reset:
                     self._watch()               # what the app does in the sandbox meanwhile shows in the chat
+                await self._about_read()        # (off the loop: it runs programs)
+                if prepare is None:
+                    content = self._with_about(content)
                 if prepare is not None:
                     content = self._with_about(await prepare())
                 elif first:

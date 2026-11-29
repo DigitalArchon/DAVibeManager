@@ -375,6 +375,31 @@ async def test_what_the_user_shares_about_this_computer_goes_with_the_first_mess
     assert engine._outside().check("nemo 7.0.0-38-generic wallpaper")   # never in a web search
 
 
+async def test_what_is_shared_about_this_computer_is_read_off_the_event_loop(builder_env, monkeypatch):
+    """sysinfo.gather runs lspci and systemd-detect-virt (five seconds each at most): a chat's first turn ran them
+    on the event loop, which the window, the gateway and every podman call share."""
+    import time as _time
+
+    from davibemanager import sysinfo
+    engine, _, _, _ = builder_env
+    engine.conv.mode = "computer"
+    engine.cfg.settings.share_about = ["system"]
+    monkeypatch.setattr(sysinfo, "gather", lambda parts: (_time.sleep(1.0), "- System: Linux")[1])
+    sent = []
+
+    async def script(c, text):
+        sent.append(text)
+        await c.queue.put(AssistantMessage([TextBlock("OK.")], "m"))
+        await c.queue.put(result())
+    engine._script = script
+    started = _time.monotonic()
+    engine.send("Hello")
+    await asyncio.sleep(0.05)
+    assert _time.monotonic() - started < 0.5          # the loop went on meanwhile
+    await wait_for(lambda: len(engine.conv.chat) == 2, "first turn")
+    assert sent[0].startswith(sysinfo.HEADER) and sent[0].endswith("Hello")
+
+
 def test_what_is_shared_is_checked():
     import pytest as _pytest
     from davibemanager.models import UserError
