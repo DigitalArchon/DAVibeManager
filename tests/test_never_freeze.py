@@ -5,6 +5,7 @@ without a short limit. The keyring's own limit is tested in tests/test_creds.py.
 import ast
 import asyncio
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -167,7 +168,6 @@ def test_quitting_ends_the_app_whatever_is_still_at_work():
     """Python waits at exit for every thread that isn't a daemon and every executor's worker (asyncio.to_thread's),
     without a limit: a backup writing to a share that has gone kept the app, and its single-instance name, there for
     good. The exit handlers still run."""
-    import sys
     import textwrap
 
     code = textwrap.dedent("""
@@ -186,7 +186,7 @@ def test_quitting_ends_the_app_whatever_is_still_at_work():
         app.main = main
         app.run()
     """)
-    out = subprocess.run([__import__("sys").executable, "-c", code], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
     assert out.returncode == 3 and "exit handlers ran" in out.stdout, out.stderr
 
 

@@ -93,9 +93,12 @@ async def look(script: str, *args: str, timeout: float | None = None):
     """What `script` prints as JSON, run by a Python of its own with `args` (sys.argv[1:]): None when it didn't
     answer within `timeout` (SHARE_SECONDS), or printed nothing that can be read."""
     timeout = SHARE_SECONDS if timeout is None else timeout
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", "-S", "-X", "utf8", "-c", script, *args, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={})
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", "-S", "-X", "utf8", "-c", script, *args, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env={})
+    except OSError:
+        return None                 # (no process to ask with: nothing known)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:

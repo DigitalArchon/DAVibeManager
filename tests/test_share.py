@@ -6,13 +6,15 @@ with its changes joining the user's own copy."""
 import asyncio
 import io
 import json
+import threading
+import time
 import zipfile
 from pathlib import Path
 
 import pytest
 from fakesandbox import commit_patch
 
-from davibemanager import apps, integrate, share
+from davibemanager import apps, folders, integrate, share
 from davibemanager.workspace import scripts
 from helpers import wait_for
 from test_apps import ARGS, GTHUMB, gthumb  # noqa: F401 - the fixture
@@ -561,10 +563,6 @@ async def test_a_file_that_couldnt_be_imported_isnt_made(gthumb, tmp_path):
 
 async def test_a_shared_app_saved_to_a_downloads_that_stops_answering_is_let_go(gthumb, tmp_path, monkeypatch):
     """The .vibe file was written, and flushed to the disk, on the event loop."""
-    import threading
-    import time
-
-    from davibemanager import folders
     engine, _, _, _ = gthumb
     downloads = tmp_path / "home" / "Downloads"
     downloads.mkdir(parents=True, exist_ok=True)
