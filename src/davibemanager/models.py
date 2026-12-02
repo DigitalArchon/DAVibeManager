@@ -637,11 +637,13 @@ class Models:
         return bool((capabilities.lookup(caps, model) or {}).get("vision"))
 
     async def efforts(self, prov: Provider, model: str) -> tuple[str, ...] | None:
-        """The reasoning efforts `model` takes: for a private model those every private model takes
-        (NanoGPT's listing of its TEE twin doesn't hold for it); else what the provider lists, its list
-        loaded first if it hasn't been. None when that isn't known: the effort is sent as it is."""
+        """The reasoning efforts `model` takes: what the provider lists, its list loaded first if it hasn't
+        been. None when that isn't known, and for a private model: the effort is sent as it is. A private
+        model's sealed body is fitted to its family where it is made (private_mode.shape_body, as NanoGPT's
+        proxy fits it); until Dec 2026 its effort was moved to low, high or max here first, and "medium"
+        reached the shaper as "high"."""
         if is_private_mode(model):
-            return params_mod.PRIVATE_EFFORTS
+            return None
         if self.known_caps(prov) is None:
             await self.load_caps(prov)
         listed = (capabilities.lookup(self.known_caps(prov) or {}, model) or {}).get("efforts")
@@ -682,8 +684,10 @@ class Models:
 
     def params(self, prov: Provider, model: str) -> dict:
         caps = capabilities.lookup(self._caps.get(prov.name, {}), model)
-        if caps and is_private_mode(model):
-            caps = {**caps, "efforts": list(params_mod.PRIVATE_EFFORTS)}    # not its TEE twin's
+        if is_private_mode(model):
+            # every private model reasons, and is sent the effort as chosen (not its TEE twin's levels, nor only
+            # once NanoGPT's list has been read): its sealed body is fitted to its family (private_mode.shape_body)
+            caps = {**(caps or {}), "reasoning": True, "efforts": []}
         out = params_mod.for_model(self.cfg.settings.generation or {}, caps)
         out.update(routes_mod.body(self.route(prov, model)))
         for key in self._unsupported.get((prov.name, model), ()):

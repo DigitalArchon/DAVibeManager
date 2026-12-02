@@ -12,7 +12,10 @@ with HTTP 400 (private Kimi K3 takes only low, high and max; private DeepSeek V4
 xhigh and max), or takes it and ignores it (private GLM-5.3 then reasons at its default, max: medium
 thought harder than high). Through NanoGPT's gateway (TEE and standard models) an unlisted level is
 taken and ignored the same way, so z-ai/glm-5.3 at medium reasoned at max. NanoGPT's listing holds
-for those, not for the private builds (it lists medium for TEE/deepseek-v4.1-flash)."""
+for those, not for the private builds (it lists medium for TEE/deepseek-v4.1-flash). A private model is
+sent the effort as chosen, and its sealed body fitted to its family as NanoGPT's proxy fits it
+(private_mode.shape_body): until Dec 2026 it was moved here to low, high or max first, so the shaper
+never saw the choice ("medium" arrived as "high")."""
 
 from __future__ import annotations
 
@@ -57,8 +60,6 @@ def validate(data: dict) -> dict:
 # the levels a model may be moved between, least to most: never "none" or "minimal" (GLM with its
 # thinking off reasons all the more, in its answer)
 LEVELS = ("low", "medium", "high", "xhigh", "max")
-# what every private model takes (Kimi K3 only these; GLM-5.3 ignores others; DeepSeek V4.1 Flash also xhigh)
-PRIVATE_EFFORTS = ("low", "high", "max")
 
 
 def nearest_effort(want: str, supported) -> str:

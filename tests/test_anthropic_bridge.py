@@ -639,20 +639,25 @@ def test_a_claude_request_that_doesnt_think_is_left_as_it_came_but_never_with_an
 
 
 async def test_each_model_is_sent_the_nearest_effort_it_takes(tmp_path):
-    """Measured live: private Kimi K3 refuses medium (HTTP 400, every request), and GLM 5.3 takes it and
-    reasons at its default, max. So medium goes as high, to a model that takes no medium."""
+    """Measured live: GLM 5.3 takes medium and reasons at its default, max. So medium goes as high, to a model whose
+    listing has no medium. A private model is sent the effort as chosen: its sealed body is fitted to its family
+    where it is made (private_mode.shape_body, as NanoGPT's proxy fits it); until Dec 2026 its medium went as high
+    before the shaper saw it."""
     fake = FakePrivate()
-    takes = {"private/kimi-k3": params_mod.PRIVATE_EFFORTS, "z-ai/glm-5.3": ("low", "high", "max")}
+    prov = Provider("NanoGPT", BASE)
+    m = Models(Config(providers=[prov]), save_config=lambda c: None, emit=lambda *a, **k: None, log=lambda *a, **k: None)
+    m._caps[prov.name] = {"z-ai/glm-5.3": {"reasoning": True, "efforts": ["low", "high", "max"]}}
 
     async def efforts(model):
-        return takes.get(model)
-    models = ("z-ai/glm-5.3", "private/kimi-k3", "someone/unlisted")    # (a private main model: nothing in the clear)
+        return await m.efforts(prov, model)
+    models = ("z-ai/glm-5.3", "private/kimi-k3", "private/glm-5-3", "someone/unlisted")
     async with translating(tmp_path, fake, models, reasoning="medium", efforts=efforts) as (g, log):
         for model in models:
             await _post(g, {**ASK, "model": model})
     assert [c[0] for c in fake.calls] == list(models)
-    assert [c[3]["reasoning_effort"] for c in fake.calls] == ["high", "high", "medium"]
-    assert [(r["effort"], r.get("effort_asked")) for r in log] == [("high", "medium"), ("high", "medium"), ("medium", None)]
+    assert [c[3]["reasoning_effort"] for c in fake.calls] == ["high", "medium", "medium", "medium"]
+    assert [(r["effort"], r.get("effort_asked")) for r in log] == [("high", "medium"), ("medium", None),
+                                                                    ("medium", None), ("medium", None)]
 
 
 class Picky(FakePrivate):
@@ -695,23 +700,29 @@ async def test_a_model_that_takes_no_effort_is_asked_again_without_one_and_from_
     assert len(fake.calls) == 3 and "reasoning_effort" not in fake.calls[-1][3]
 
 
-async def test_a_private_model_takes_the_private_efforts_not_its_tee_twins(tmp_path):
-    """NanoGPT lists medium for TEE/deepseek-v4.1-flash; the private build refuses it. Second opinions and
-    descriptions of pictures (Models.params) are held to the same."""
+@pytest.mark.parametrize("chosen", ["none", "low", "medium", "high", "max"])
+async def test_a_private_model_is_sent_the_effort_chosen_not_its_tee_twins_levels(tmp_path, chosen):
+    """Second opinions and descriptions of pictures (Models.params), and the assistant (Models.efforts, the
+    gateway): a private model's effort reaches its sealed body's shaper as chosen, "none" as none and medium as
+    medium, whether or not NanoGPT's list has been read. NanoGPT lists medium for TEE/deepseek-v4.1-flash, and the
+    TEE model is still sent the nearest it lists. Until Dec 2026 a private model's medium went as high."""
     listing = {"data": [{"id": "TEE/deepseek-v4.1-flash", "capabilities": {"vision": True, "reasoning": True},
-                         "reasoning_efforts": ["none", "low", "medium", "high", "max"]},
+                         "reasoning_efforts": ["low", "high", "max"]},
                         {"id": "z-ai/glm-5.3", "capabilities": {"reasoning": True}, "reasoning_efforts": ["low", "high", "max"]}]}
     prov = Provider("NanoGPT", BASE)
     cfg = Config(providers=[prov])
-    cfg.settings.generation = {"reasoning_effort": "medium"}
+    cfg.settings.generation = {"temperature": 0.2, "reasoning_effort": chosen}
     m = Models(cfg, save_config=lambda c: None, emit=lambda *a, **k: None, log=lambda *a, **k: None)
     m.key = lambda p: "sk"
+    assert m.params(prov, "private/glm-5-3")["reasoning_effort"] == chosen        # the list not read yet
     m.caps_http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=listing)))
-    assert await m.efforts(prov, "private/deepseek-v4-1-flash") == ("low", "high", "max")
+    assert await m.efforts(prov, "private/deepseek-v4-1-flash") is None
     assert await m.efforts(prov, "z-ai/glm-5.3") == ("low", "high", "max")
     assert await m.efforts(prov, "someone/unlisted") is None
-    assert m.params(prov, "private/deepseek-v4-1-flash")["reasoning_effort"] == "high"
-    assert m.params(prov, "TEE/deepseek-v4.1-flash")["reasoning_effort"] == "medium"
+    assert m.params(prov, "private/deepseek-v4-1-flash")["reasoning_effort"] == chosen
+    assert m.params(prov, "private/kimi-k3")["reasoning_effort"] == chosen
+    assert m.params(prov, "TEE/deepseek-v4.1-flash")["reasoning_effort"] == params_mod.nearest_effort(
+        chosen, ("low", "high", "max"))
 
 
 async def test_whether_a_model_sees_is_never_guessed_when_nanogpts_list_cant_be_read(tmp_path, monkeypatch):
