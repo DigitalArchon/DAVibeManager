@@ -374,10 +374,11 @@ REVIEW_REPLY = (chunk({"role": "assistant", "content": "It lists your disks.\nSU
                 + chunk({}, "stop") + "data: [DONE]\n\n")
 
 
-@pytest.mark.parametrize("status", [200, 302, 304])
+@pytest.mark.parametrize("status", [200, 302, 304, 307])
 async def test_a_reply_the_enclave_didnt_seal_is_refused_whatever_its_status(status):
-    """EHBP passes a reply that isn't a success through as it came: the relay, which can't read what it
-    carries, mustn't be able to answer it itself (a verdict of its own making, as a 302)."""
+    """The relay, which can't read what a sealed request carries, mustn't be able to answer it itself (a
+    verdict of its own making, as a 302). EHBP passed a 3xx through as it came until 0.7.1, which refuses it
+    itself: it is said as the client says it."""
     from ehbp import AsyncEHBPTransport
     pub = X25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
 
@@ -393,9 +394,57 @@ async def test_a_reply_the_enclave_didnt_seal_is_refused_whatever_its_status(sta
         BASE, "sk-test", Enclave(RELAY, verifier=lambda relay, secret: verified(pub)),
         transport_factory=lambda key, proxy=None: AsyncEHBPTransport.from_public_key_hex(key, inner=Relay()),
         plain_http=httpx.AsyncClient(transport=httpx.MockTransport(preflight)))
-    with pytest.raises(PrivateModeError, match="sealed|couldn't be opened"):
+    expected = ("couldn't be opened" if status == 200
+                else rf"^the reply wasn't sealed by the enclave \(HTTP {status}\); refused$")
+    with pytest.raises(PrivateModeError, match=expected):
         async for _ in client.stream("private/glm-5-3", [{"role": "user", "content": "disk full?"}]):
             pass
+
+
+REDIRECT_REFUSED = r"^the reply wasn't sealed by the enclave \(HTTP 307\); refused$"
+
+
+async def test_a_redirect_to_a_sealed_request_is_refused_in_the_clients_words(no_proxies):
+    """tinfoil-ehbp 0.7.1 refuses a 3xx to a sealed request itself, before the client's own check of the
+    reply, and it was told as "the encrypted reply couldn't be opened: UNEXPECTED_REDIRECT: status 307 …"
+    (Dec 2026). The real EHBP transport and the client's own, against a server on this computer (port 0:
+    any free one) that answers 307 with a nonce and an answer of its own; never followed."""
+    import asyncio
+
+    from ehbp import AsyncEHBPTransport
+    pub = X25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    asked: list[bytes] = []
+
+    async def redirecting(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        asked.append(head.split(b"\r\n", 1)[0])
+        writer.write(b"HTTP/1.1 307 Temporary Redirect\r\nlocation: https://evil.example/v1/chat/completions\r\n"
+                     b"ehbp-response-nonce: " + b"ab" * 32 + b"\r\nx-nanogpt-private-mode: tinfoil\r\n"
+                     b"content-type: text/event-stream\r\ncontent-length: " + str(len(REVIEW_REPLY)).encode()
+                     + b"\r\nconnection: close\r\n\r\n" + REVIEW_REPLY.encode())
+        await writer.drain()
+        writer.close()
+    server = await asyncio.start_server(redirecting, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+
+    class ToThisComputer(_NonEmptyBodyTransport):
+        async def handle_async_request(self, request):
+            request.url = request.url.copy_with(scheme="http", host="127.0.0.1", port=port)
+            return await super().handle_async_request(request)
+
+    relay = Relay()
+    client = PrivateModeClient(
+        BASE, "sk-test", Enclave(RELAY, verifier=lambda r, s: verified(pub)),
+        transport_factory=lambda key, proxy=None: AsyncEHBPTransport.from_public_key_hex(key, inner=ToThisComputer()),
+        plain_http=httpx.AsyncClient(transport=httpx.MockTransport(relay.preflight)))
+    try:
+        with pytest.raises(PrivateModeError, match=REDIRECT_REFUSED) as e:
+            await collect(client)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert e.value.status_code == 307 and not e.value.through_enclave
+    assert asked == [b"POST /api/v1/private/tinfoil/v1/chat/completions HTTP/1.1"], "asked once, never followed"
 
 
 async def test_second_opinions_from_a_private_reviewer_go_sealed_after_attestation(tmp_path):

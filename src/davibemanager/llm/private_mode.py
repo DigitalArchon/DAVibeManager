@@ -23,20 +23,21 @@ here first, then copied.
    sha256 as NanoGPT requires, but the sealed body carries **our own** random cache secret, so
    no one else (NanoGPT included) can probe our prompt cache.
 3. **Seal** the body with EHBP (HPKE X25519 + AES-GCM) to the attested key and decrypt the reply.
-   The transport refuses a 2xx reply that isn't sealed; we refuse any other reply that isn't
-   (EHBP passes one through as it came, so a reply the relay made itself, a 302 with a model's
-   answer in it, would otherwise pass for the enclave's), one NanoGPT doesn't mark as Private
-   Mode, and a stream that ends without its final chunk. An error the enclave sends inside the
-   seal partway through a reply (the context too long, say) is the model's own word, and is said
-   as it is (from DA Vibe Manager's copy, Nov 2026). What the relay says in an error is
-   never sealed, so it is said to be the relay's, short and on one line. Nothing is ever sent
-   unsealed and nothing falls back to the plain endpoint (`LLMClient` refuses `private/*`).
-   The last two from DA Vibe Manager's copy of this module (Nov 2026). Anything else of the
-   relay's an error quotes (a preflight refusal, an attestation bundle, the title of a key
-   mismatch) goes the same way, through `relay_said`, without what can't be seen. Every answer
-   is read only so far (llm/client.py capped_lines: gzip and deflate alone asked for, an error's
-   body to 64 KB, a whole one to 32 MB, a line to 32 MB) and its JSON nested no deeper than
-   secure_http.MAX_NESTING.
+   The transport refuses a 2xx reply that isn't sealed, and from tinfoil-ehbp 0.7.1 a 3xx
+   (`redirect_refused` says so as we do); we refuse any reply that isn't sealed too, whatever its
+   status (until 0.7.1 EHBP passed a 3xx through as it came, so a reply the relay made itself, a
+   302 with a model's answer in it, would otherwise have passed for the enclave's), one NanoGPT
+   doesn't mark as Private Mode, and a stream that ends without its final chunk. An error the
+   enclave sends inside the seal partway through a reply (the context too long, say) is the
+   model's own word, and is said as it is (from DA Vibe Manager's copy, Nov 2026). What the
+   relay says in an error is never sealed, so it is said to be the relay's, short and on one
+   line. Nothing is ever sent unsealed and nothing falls back to the plain endpoint (`LLMClient`
+   refuses `private/*`). The last two from DA Vibe Manager's copy of this module (Nov 2026).
+   Anything else of the relay's an error quotes (a preflight refusal, an attestation bundle, the
+   title of a key mismatch) goes the same way, through `relay_said`, without what can't be seen.
+   Every answer is read only so far (llm/client.py capped_lines: gzip and deflate alone asked
+   for, an error's body to 64 KB, a whole one to 32 MB, a line to 32 MB) and its JSON nested no
+   deeper than secure_http.MAX_NESTING.
 
 An attestation is given ATTEST_SECONDS in all, on a thread of its own: the SDK's fetches each have
 a limit, the whole of them didn't, and a worker of asyncio.to_thread stuck in one was joined as
@@ -139,6 +140,16 @@ def relay_said(text: str, limit: int = 200) -> str:
     carry an instruction to it that the technician doesn't see. Cut before it is cleaned: an
     error body can be 64 MiB."""
     return " ".join(visible(re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]", " ", text[:4096])).split())[:limit]
+
+
+def redirect_refused(error: Exception) -> PrivateModeError:
+    """Our own refusal of a 3xx in reply to a sealed request. tinfoil-ehbp 0.7.1 refuses one itself
+    (UnexpectedRedirectError), before the reply reaches our check of it, and it was told as "the
+    encrypted reply couldn't be opened: … status 307 …" (Dec 2026). Its error names the status
+    alone: where the redirect pointed isn't kept, and so isn't said."""
+    found = re.search(r"\b(3\d\d)\b", str(error))
+    status = int(found.group(1)) if found else None
+    return PrivateModeError(f"the reply wasn't sealed by the enclave (HTTP {status or '3xx'}); refused", status)
 
 
 def private_ids_in(body: object) -> list[str]:
@@ -563,7 +574,7 @@ class PrivateModeClient:
             verified = await self.enclave.current()  # attested before anything, even the charge
             # Loaded already, by the verifier on its thread (tinfoil imports ehbp): nothing of
             # the SDK is imported on the event loop.
-            from ehbp import EHBPError, KeyConfigMismatchError
+            from ehbp import EHBPError, KeyConfigMismatchError, UnexpectedRedirectError
             try:
                 async for event in self._one_request(model, messages, tools, verified, params, opened):
                     started = started or event[0] != "open"     # nothing of the reply yet: it may be asked again
@@ -578,6 +589,8 @@ class PrivateModeClient:
                                 and not e.through_enclave)
                 if started or attempt or not missing_seal:
                     raise
+            except UnexpectedRedirectError as e:
+                raise redirect_refused(e) from e
             except EHBPError as e:
                 raise PrivateModeError(f"the encrypted reply couldn't be opened: {e}") from e
             self.enclave.invalidate(verified)  # key rotated: attest again and retry once
@@ -616,8 +629,9 @@ class PrivateModeClient:
                     # run, and been paid for (the proxy's isMissingEncryptedBodyHeaderResponse won't resend it)
                     error.through_enclave = RESPONSE_NONCE_HEADER in resp.headers
                     raise error
-                # EHBP passes a reply that isn't a success through as it came, unsealed: one the relay made
-                # itself (a 302 with an answer in it) would pass for the enclave's. Only a sealed one counts.
+                # Only a sealed reply counts: one the relay made itself (a 302 with an answer in it) would pass
+                # for the enclave's. EHBP refuses a 3xx itself from 0.7.1 (`redirect_refused`); until then it
+                # passed one through as it came, unsealed, and this was the only check.
                 if not 200 <= resp.status_code < 300 or RESPONSE_NONCE_HEADER not in resp.headers:
                     raise PrivateModeError(f"the reply wasn't sealed by the enclave (HTTP {resp.status_code}); refused",
                                            resp.status_code)

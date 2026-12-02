@@ -338,7 +338,7 @@ async def test_a_key_mismatch_is_attested_again_and_sent_once_more(fake, direct)
         await collect(client)
 
 
-@pytest.mark.parametrize("status", [200, 302])
+@pytest.mark.parametrize("status", [200, 302, 307])
 async def test_a_reply_the_enclave_didnt_seal_is_refused(fake, direct, status):
     client, _attested = direct
 
@@ -348,9 +348,12 @@ async def test_a_reply_the_enclave_didnt_seal_is_refused(fake, direct, status):
 
     client._transport_factory = lambda key, route=None: AsyncEHBPTransport.from_public_key_hex(
         key, inner=httpx.MockTransport(forge))
-    # EHBP refuses an unsealed success itself; the client, any other status.
-    with pytest.raises(PrivateModeError, match="sealed|couldn't be opened"):
+    # EHBP refuses an unsealed success itself, and from 0.7.1 a redirect, which is said as the client says it
+    expected = ("couldn't be opened" if status == 200
+                else rf"^the reply wasn't sealed by the enclave \(HTTP {status}\); refused$")
+    with pytest.raises(PrivateModeError, match=expected) as refused:
         await collect(client)
+    assert "evil.example" not in str(refused.value)
 
 
 async def test_a_stream_without_its_end_is_refused(fake, direct):
@@ -555,7 +558,9 @@ def certificate(tmp_path: Path, host: str = "localhost") -> tuple[Path, Path, st
 
 class TlsServer:
     """A TLS server on this computer that keeps every byte it is sent after its handshake, and
-    answers whatever came with a 400."""
+    answers whatever came with `answer` (a 400)."""
+
+    answer = b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n"
 
     def __init__(self, cert: Path, key: Path) -> None:
         self.context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -594,7 +599,7 @@ class TlsServer:
                             pass
                     self.received.append(data)
                     if data:
-                        conn.sendall(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n")
+                        conn.sendall(self.answer)
             except (OSError, ssl.SSLError):
                 self.received.append(b"")
 
@@ -700,6 +705,23 @@ async def test_the_attested_tls_key_lets_the_request_go(fake, tls):
         await collect(client)
     assert server.received and server.received[0].startswith(b"POST /v1/chat/completions ")
     assert SECRET_WORDS.encode() not in server.received[0], "sealed, headers and all"
+
+
+REDIRECT_REFUSED = r"^the reply wasn't sealed by the enclave \(HTTP 307\); refused$"
+
+
+async def test_a_redirect_from_the_pinned_host_is_refused_in_the_clients_words(fake, tls):
+    """tinfoil-ehbp 0.7.1 refuses a 3xx to a sealed request itself, before the client's own check of the reply,
+    and it was told as "the encrypted reply couldn't be opened: UNEXPECTED_REDIRECT: status 307 …" (Dec 2026).
+    The real EHBP transport, over TLS to a server on this computer."""
+    server, trusted, fingerprint = tls
+    server.answer = (b"HTTP/1.1 307 Temporary Redirect\r\nlocation: https://evil.example/v1/chat/completions\r\n"
+                     b"content-length: 0\r\n\r\n")
+    client, _attested = pinned(fake, server, trusted, fingerprint)
+    with pytest.raises(PrivateModeError, match=REDIRECT_REFUSED) as e:
+        await collect(client)
+    assert e.value.status_code == 307 and not e.value.through_enclave
+    assert len(server.received) == 1, "never followed"
 
 
 async def test_the_pin_holds_through_a_connect_proxy(fake, tls):

@@ -54,8 +54,8 @@ from .. import netpolicy as netguard
 from .client import StreamAccumulator, openai_messages, read_lines
 from .dcap import since_boot
 from .private_mode import (
-    CACHE_SECRET_FIELD, Enclave, ModelRetired, PrivateModeError, Verified, _reading, environment_proxy, relay_said,
-    sealing_transport, tinfoil_verify)
+    CACHE_SECRET_FIELD, Enclave, ModelRetired, PrivateModeError, Verified, _reading, environment_proxy,
+    redirect_refused, relay_said, sealing_transport, tinfoil_verify)
 from .privacy import TINFOIL_BASE_URL
 from .secure_http import ProviderError, loads
 
@@ -472,7 +472,7 @@ class TinfoilDirectClient:
         for attempt in (0, 1):
             started = False
             verified = await self.enclave.current()  # attested before anything goes to the host
-            from ehbp import EHBPError, KeyConfigMismatchError
+            from ehbp import EHBPError, KeyConfigMismatchError, UnexpectedRedirectError
             try:
                 async for event in self._one_request(model, messages, tools, params, efforts, verified, opened):
                     started = started or event[0] != "open"
@@ -485,6 +485,8 @@ class TinfoilDirectClient:
                 # whatever answers at the host isn't the enclave attested: attest again before anything more
                 self.enclave.invalidate(verified)
                 raise
+            except UnexpectedRedirectError as e:
+                raise redirect_refused(e) from e
             except EHBPError as e:
                 raise PrivateModeError(f"the encrypted reply couldn't be opened: {e}") from e
             self.enclave.invalidate(verified)  # key rotated: attest again and retry once
@@ -514,7 +516,8 @@ class TinfoilDirectClient:
                                              f"(unauthenticated): {relay_said(text)}", resp.status_code, text)
                     error.through_enclave = RESPONSE_NONCE_HEADER in resp.headers
                     raise error
-                # EHBP passes a reply that isn't a success through as it came, unsealed: only a sealed one counts
+                # only a sealed reply counts; EHBP refuses a 3xx itself from 0.7.1 (`redirect_refused`), until
+                # then it passed one through as it came, unsealed
                 if not 200 <= resp.status_code < 300 or RESPONSE_NONCE_HEADER not in resp.headers:
                     raise PrivateModeError(f"the reply wasn't sealed by the enclave (HTTP {resp.status_code}); refused",
                                            resp.status_code)
