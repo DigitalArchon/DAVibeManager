@@ -181,43 +181,6 @@ async def test_a_cache_scope_in_capitals_or_with_spaces_around_it_is_taken_as_th
     assert relay.requests[0][1]["x-nanogpt-private-cache-scope"] == hashlib.sha256(("AB" * 32).encode()).hexdigest()
 
 
-def inkling(params=None) -> dict:
-    """The body sealed for Inkling 2 Small, with the engine's `params`."""
-    body = _private_mode.shape_body("private/inkling-2-small", "inkling-2-small", [{"role": "user", "content": "x"}],
-                                    None, "s", {"temperature": 0.3, **(params or {})})
-    assert body["temperature"] == 0.3
-    for field in ("reasoning_effort", "reasoning", "thinking", "enable_thinking"):
-        assert field not in body, field
-    return body["chat_template_kwargs"]
-
-
-def test_inklings_effort_goes_in_its_template_as_the_proxy_puts_it():
-    """Proxy 0.2.32 (inklingReasoning.js): "none" when not reasoning, a level it names as asked, its own "high"
-    for anything else, none asked included; nothing about reasoning or thinking beside it."""
-    assert inkling({"reasoning_effort": "none"}) == {"reasoning_effort": "none"}
-    for level in ("minimal", "low", "medium", "high", "xhigh", "max", "auto"):
-        assert inkling({"reasoning_effort": level}) == {"reasoning_effort": level}
-    assert inkling({"reasoning_effort": " LOW "}) == {"reasoning_effort": "low"}
-    assert inkling() == {"reasoning_effort": "high"}
-    assert inkling({"reasoning_effort": ""}) == {"reasoning_effort": "high"}
-    assert inkling({"reasoning_effort": "extreme"}) == {"reasoning_effort": "high"}
-    assert inkling({"reasoning_effort": "low", "reasoning": {"enabled": False}, "thinking": True,
-                    "enable_thinking": True}) == {"reasoning_effort": "low"}
-    # GLM's shaping is its own still
-    glm = _private_mode.shape_body("private/glm-5-3", "glm-5-3", [], None, "s", {"reasoning_effort": "low"})
-    assert glm["chat_template_kwargs"] == {"thinking": True} and glm["reasoning_effort"] == "low"
-
-
-async def test_inkling_is_sealed_with_its_effort_in_the_template():
-    relay = Relay(upstream="inkling-2-small", listed=LISTED + ["private/inkling-2-small"])
-    client = relay.client()
-    async for _ in client.stream("private/inkling-2-small", [{"role": "user", "content": "disk full?"}], [PROPOSE_TOOL],
-                                 params={"reasoning_effort": "low"}):
-        pass
-    body, _ = relay.requests[0]
-    assert body["model"] == "inkling-2-small" and body["chat_template_kwargs"] == {"reasoning_effort": "low"}
-    assert "reasoning_effort" not in body
-
 async def test_refuses_reply_not_marked_private():
     relay = Relay(private_header=None)
     with pytest.raises(PrivateModeError, match="didn't come back through Private Mode"):

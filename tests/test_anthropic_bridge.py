@@ -840,6 +840,31 @@ async def test_the_models_reasoning_is_shown_and_handed_back_as_claude_codes_is(
     assert [m.get("reasoning_content") for m in sent if m["role"] == "assistant"] == ["Earlier thought."]
 
 
+@pytest.mark.parametrize("model, upstream, kept", [
+    ("private/kimi-k3-1-pro", "kimi-k3-1-pro", True), ("private/glm-5-3", "glm-5-3", True),
+    ("private/deepseek-v4-1-flash", "deepseek-v4-1-flash", False)])
+async def test_a_tool_turns_reasoning_reaches_kimi_and_glm_sealed_and_not_deepseek(tmp_path, model, upstream, kept):
+    """The whole way: Claude Code hands back the thinking block of a turn that called a tool; the bridge puts it on
+    that assistant message as reasoning_content; the sealed body (private_mode.shape_body, through the Private Mode
+    client and its relay) keeps it for Kimi and GLM, as NanoGPT's proxy does, and not for DeepSeek. Until Dec 2026
+    it was dropped for every model."""
+    from test_private_mode import LISTED, Relay
+    relay = Relay(upstream=upstream, listed=sorted(set(LISTED) | {model}))
+    client = relay.client()
+    body = {"model": model, "stream": True, "messages": [
+        {"role": "user", "content": "disk full?"},
+        {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "Check df first.", "signature": SIGNATURE},
+            {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "df -h"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "/ 99%"}]}]}
+    async with translating(tmp_path, client, (model,), reasoning="medium") as (g, log):
+        r = await _post(g, body)
+    assert r.status_code == 200, r.text
+    sealed, _ = relay.requests[0]
+    said = [m.get("reasoning_content") for m in sealed["messages"] if m["role"] == "assistant"]
+    assert said == (["Check df first."] if kept else [None])
+    assert sealed["messages"][1]["tool_calls"][0]["function"]["name"] == "Bash"
+
 async def test_a_provider_that_wont_take_reasoning_handed_back_is_asked_again_without_it_from_then_on(tmp_path):
     fake = Reasons(refuse_field=True)
     body = {**ASK, "model": "private/glm-5-3",

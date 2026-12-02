@@ -107,6 +107,15 @@ ALLOWED_FIELDS = frozenset({
 _ASSISTANT_REASONING_FIELDS = ("reasoning", "reasoning_content", "reasoning_details")
 # The efforts Inkling's template takes (the proxy's inklingReasoning.js, 0.2.32).
 _INKLING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"})
+# The top-level effort GLM-5.x and Kimi K3 take (low, high, max), for each level asked: never more than
+# asked, and the least they have for "none", since neither can be kept from reasoning (SealedLore's
+# _GLM_EFFORT). An effort they don't name goes as high.
+_GLM_EFFORT = {"none": "low", "minimal": "low", "low": "low", "medium": "high", "high": "high",
+               "xhigh": "max", "max": "max"}
+# Kimi K3's output allowance when none is asked (the proxy's outputAllowance.js): it may reason for tens
+# of thousands of tokens before it answers
+KIMI_MAX_TOKENS = 16_384
+KIMI_MAX_TOKENS_AT_MAX = 65_536
 
 
 class PrivateModeError(Exception):
@@ -448,9 +457,30 @@ class _NonEmptyBodyTransport(httpx.AsyncHTTPTransport):
         return await super().handle_async_request(request)
 
 
+def _with_reasoning(msgs: list[dict], messages: list[dict]) -> list[dict]:
+    """`msgs` (openai_messages of `messages`) with each earlier assistant message's reasoning back on it as
+    `reasoning_content`, as the proxy keeps it for Kimi K3 and GLM-5.3 (its
+    normalizePrivateModeKimiK3ReasoningFromMessages): what the app kept of that reply's own reasoning (the
+    engine's `reasoning_content` on the message), nothing made up. openai_messages keeps every assistant
+    message, in order."""
+    kept = iter([m.get("reasoning_content") for m in messages if m.get("role") == "assistant"])
+    out = []
+    for m in msgs:
+        if m.get("role") == "assistant":
+            reasoning = next(kept, None)
+            if isinstance(reasoning, str) and reasoning:
+                m = {**m, "reasoning_content": reasoning}
+        out.append(m)
+    return out
+
+
 def shape_body(model: str, upstream: str, messages: list[dict], tools: list[dict] | None,
                cache_secret: str, params: dict | None = None) -> dict:
-    """The body Tinfoil's router takes, shaped as the proxy does for the fields we send."""
+    """The body Tinfoil's router takes, shaped for each model family as the proxy shapes it (its
+    requestTransforms.js), by SealedLore's rules (providers/private_mode.py shape_body): each model
+    reasons as much as the technician asked, never more, and as little as it can for "none".
+    `params["reasoning_effort"]` is the level asked (llm/params.py EFFORTS), as chosen; none at all is
+    the model's own default."""
     msgs = []
     for m in openai_messages(messages):
         if m.get("role") == "assistant":
@@ -462,17 +492,58 @@ def shape_body(model: str, upstream: str, messages: list[dict], tools: list[dict
         body["tools"] = tools
         body["tool_choice"] = "auto"
     body.update(params or {})
+    effort = str((params or {}).get("reasoning_effort") or "").strip().lower()
     if upstream.startswith("glm-5"):
-        body["chat_template_kwargs"] = {"thinking": (params or {}).get("reasoning_effort") != "none"}
+        # GLM-5.x always reasons: thinking can't be turned off (thinking false was ignored, live, Dec
+        # 2026), and its level goes at the top level, low for "none". Until Dec 2026 "none" was sent as
+        # it was, with thinking false, and it reasoned at its default, max. Its earlier reasoning stays
+        # in the history, as the proxy keeps it.
+        body["chat_template_kwargs"] = {"thinking": True}
+        body.pop("reasoning_effort", None)
+        if effort:
+            body["reasoning_effort"] = _GLM_EFFORT.get(effort, "high")
+        body["messages"] = _with_reasoning(msgs, messages)
+    elif upstream.startswith("kimi"):
+        # Kimi K3 and K3.1 Pro (proxy 0.2.29 on, applyPrivateModeKimiK3RequestParams): its template fixes
+        # its own sampling, it always reasons, at low, high or max at the top level, and it is given the
+        # proxy's output allowance when none is asked. Its earlier reasoning stays in the history. Until
+        # Dec 2026 it was sent the technician's sampling and every level as it was.
+        for field in ("temperature", "top_p", "frequency_penalty", "presence_penalty", "n", "logit_bias",
+                      "reasoning_effort"):
+            body.pop(field, None)
+        if effort:
+            body["reasoning_effort"] = _GLM_EFFORT.get(effort, "high")
+        if "max_tokens" not in body:
+            # 65,536 at max, and sent no level: its own default is max, as the proxy takes it
+            at_max = body.get("reasoning_effort", "max") == "max"
+            body["max_tokens"] = KIMI_MAX_TOKENS_AT_MAX if at_max else KIMI_MAX_TOKENS
+        body["messages"] = _with_reasoning(msgs, messages)
+    elif upstream.startswith("deepseek-v4"):
+        # DeepSeek V4.x: thinking in the template, on when reasoning is asked (any level but "none") or
+        # for a :thinking model, and then its level there too; nothing about it at the top level. Until
+        # Dec 2026 only a top-level effort was sent, and its template's default doesn't think.
+        thinking = (bool(effort) and effort != "none") or model.endswith(":thinking")
+        body.pop("reasoning_effort", None)
+        body["chat_template_kwargs"] = {"thinking": thinking}
+        if thinking and effort:
+            body["chat_template_kwargs"]["reasoning_effort"] = (
+                "low" if effort in ("low", "minimal") else "high" if effort == "medium" else "xhigh")
+    elif upstream.startswith("gemma"):
+        # Gemma 4: thinking in the template, on for the :thinking model, or when reasoning is asked above
+        # low; nothing about it at the top level. Both private ids are one upstream model, and until Dec
+        # 2026 they were sent alike.
+        body.pop("reasoning_effort", None)
+        body["chat_template_kwargs"] = {
+            "enable_thinking": model.endswith(":thinking") or effort not in ("", "none", "minimal", "low")}
     elif upstream.startswith("inkling"):
         # Inkling 2 Small (proxy 0.2.32, inklingReasoning.js): its effort goes in the template, "none"
-        # when not reasoning, a level it names as asked, its own "high" for anything else (none asked
-        # included), and nothing about reasoning or thinking beside it. Its effort asked only at the
+        # when not reasoning ("none", or no level asked), a level it names as asked, "high" for one it
+        # doesn't name, and nothing about reasoning or thinking beside it. Its effort asked only at the
         # top level, which isn't its control, it would reason at high on every call (until Dec 2026).
-        effort = str((params or {}).get("reasoning_effort") or "").strip().lower()
         for field in ("reasoning_effort", "reasoning", "thinking", "enable_thinking"):
             body.pop(field, None)
-        body["chat_template_kwargs"] = {"reasoning_effort": effort if effort in _INKLING_EFFORTS else "high"}
+        body["chat_template_kwargs"] = {
+            "reasoning_effort": "none" if not effort else effort if effort in _INKLING_EFFORTS else "high"}
     body = {k: v for k, v in body.items() if k in ALLOWED_FIELDS}
     body[CACHE_SECRET_FIELD] = cache_secret  # sealed with the body; never seen by NanoGPT
     return body
