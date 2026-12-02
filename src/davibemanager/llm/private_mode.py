@@ -104,6 +104,8 @@ ALLOWED_FIELDS = frozenset({
     "stream", "stream_options", "temperature", "tool_choice", "tools", "top_p", "user",
 })
 _ASSISTANT_REASONING_FIELDS = ("reasoning", "reasoning_content", "reasoning_details")
+# The efforts Inkling's template takes (the proxy's inklingReasoning.js, 0.2.32).
+_INKLING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"})
 
 
 class PrivateModeError(Exception):
@@ -451,6 +453,15 @@ def shape_body(model: str, upstream: str, messages: list[dict], tools: list[dict
     body.update(params or {})
     if upstream.startswith("glm-5"):
         body["chat_template_kwargs"] = {"thinking": (params or {}).get("reasoning_effort") != "none"}
+    elif upstream.startswith("inkling"):
+        # Inkling 2 Small (proxy 0.2.32, inklingReasoning.js): its effort goes in the template, "none"
+        # when not reasoning, a level it names as asked, its own "high" for anything else (none asked
+        # included), and nothing about reasoning or thinking beside it. Its effort asked only at the
+        # top level, which isn't its control, it would reason at high on every call (until Dec 2026).
+        effort = str((params or {}).get("reasoning_effort") or "").strip().lower()
+        for field in ("reasoning_effort", "reasoning", "thinking", "enable_thinking"):
+            body.pop(field, None)
+        body["chat_template_kwargs"] = {"reasoning_effort": effort if effort in _INKLING_EFFORTS else "high"}
     body = {k: v for k, v in body.items() if k in ALLOWED_FIELDS}
     body[CACHE_SECRET_FIELD] = cache_secret  # sealed with the body; never seen by NanoGPT
     return body
