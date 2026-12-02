@@ -380,7 +380,11 @@ def _calls_and_stop(result) -> tuple[list, str]:
     calls = list(result.tool_calls or [])
     if finish == "length":
         return [c for c in calls if _readable(c.arguments)], "max_tokens"
-    return calls, "tool_use" if calls else _STOP.get(finish, "end_turn")
+    if calls:
+        return calls, "tool_use"
+    # "tool_calls" with no call in it (a server's slip): the turn's end, never tool_use with no tool to use
+    stop = _STOP.get(finish, "end_turn")
+    return calls, "end_turn" if stop == "tool_use" else stop
 
 
 def _readable(raw: str) -> bool:

@@ -123,6 +123,46 @@ async def test_a_reply_asked_for_whole_is_held_to_32_mb_whatever_its_content_typ
         await client.complete("m", [{"role": "user", "content": "hi"}])
 
 
+
+@pytest.mark.parametrize("answer, said", [
+    ({"choices": []}, "no reply in it, not what a chat endpoint sends"),
+    ({"id": "x", "object": "chat.completion"}, "no reply in it, not what a chat endpoint sends"),
+    ({"error": {"message": "model overloaded, try later"}}, "no reply in it: model overloaded, try later"),
+    ({"error": "model overloaded"}, "no reply in it: model overloaded"),
+    ("<html><body>Sign in</body></html>", "no reply in it, not what a chat endpoint sends"),
+])
+async def test_an_answer_with_no_reply_in_it_is_said_so_not_in_pythons_words(answer, said):
+    """A reply not streamed with no choices, an error told with HTTP 200, or a web page: it was "list index out of
+    range" or "'NoneType' object is not subscriptable" (until Dec 2026)."""
+    def respond(request):
+        return httpx2.Response(200, text=answer) if isinstance(answer, str) else httpx2.Response(200, json=answer)
+    client = LLMClient("https://x.test/v1", "k")
+    client._client._client._transport = httpx2.MockTransport(respond)
+    with pytest.raises(ProviderError) as e:
+        await client.complete("m", [{"role": "user", "content": "hi"}])
+    assert said in str(e.value)
+
+
+async def test_a_reply_not_streamed_is_still_read_with_what_it_cost():
+    client = LLMClient("https://x.test/v1", "k")
+    client._client._client._transport = httpx2.MockTransport(lambda request: httpx2.Response(200, json={
+        "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Hello."}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}))
+    assert await client.complete("m", [{"role": "user", "content": "hi"}]) == "Hello."
+    assert client.last_usage["total_tokens"] == 5
+
+
+async def test_a_streams_error_written_as_plain_words_is_told_in_them():
+    from openai import APIError
+
+    client = LLMClient("https://x.test/v1", "k")
+    client._client._client._transport = httpx2.MockTransport(lambda request: httpx2.Response(
+        200, content=b'data: {"error": "model overloaded"}\n\n', headers={"content-type": "text/event-stream"}))
+    with pytest.raises(APIError, match="model overloaded"):
+        async for _ in client.stream("m", [{"role": "user", "content": "hi"}]):
+            pass
+
 def test_every_client_reading_a_provider_asks_for_gzip_and_deflate_alone():
     """httpx (and httpx2, the SDK's) ask for br too whenever brotli is installed, and it is."""
     assert dict(LLMClient("https://x.test/v1", "k")._client._client.headers)["accept-encoding"] == "gzip, deflate"

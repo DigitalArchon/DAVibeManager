@@ -9,7 +9,7 @@ import pytest
 from davibemanager.config import Config, Provider
 from davibemanager.gateway import Gateway, Upstream
 from davibemanager.llm import anthropic_bridge as bridge
-from davibemanager.llm.client import ToolCall, TurnResult
+from davibemanager.llm.client import StreamAccumulator, ToolCall, TurnResult
 from davibemanager.models import Models
 
 PNG = b"\x89PNG\r\n\x1a\n fake"
@@ -1062,3 +1062,39 @@ async def test_events_that_end_without_their_result_are_no_reply():
     assert "event: error" in out and "stopped before it was finished" in out and "message_stop" not in out
     with pytest.raises(RuntimeError, match="stopped before it was finished"):
         await bridge.message(events(), "m", 10)
+
+
+def test_calls_a_server_gives_no_id_get_one_each_that_is_never_the_same_twice():
+    """A server that names no call: it was "call_0" for the first call of every reply, so a conversation held many
+    tool uses of one id, which Claude Code tells a tool's use and its result apart by (until Dec 2026)."""
+    from openai.types.chat import ChatCompletionChunk
+
+    def reply():
+        acc = StreamAccumulator()
+        for index, path in enumerate(("/a", "/b")):
+            acc.feed(ChatCompletionChunk.model_validate({
+                "id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{
+                    "index": 0, "finish_reason": None, "delta": {"tool_calls": [{
+                        "index": index, "function": {"name": "Read", "arguments": f'{{"file_path": "{path}"}}'}}]}}]}))
+        return acc.finish().tool_calls
+    ids = [c.id for _ in range(3) for c in reply()]
+    assert all(i.startswith("call_") and len(i) > 10 for i in ids) and len(set(ids)) == 6
+    assert [c.arguments for c in reply()] == ['{"file_path": "/a"}', '{"file_path": "/b"}']
+
+
+async def test_a_reply_that_says_tool_calls_and_holds_none_ends_the_turn():
+    """finish_reason "tool_calls" with no call in it: never stop_reason tool_use with no tool to use."""
+    async def events():
+        yield "text", "Done."
+        yield "done", TurnResult(content="Done.", finish_reason="tool_calls")
+    assert (await bridge.message(events(), "m", 10))["stop_reason"] == "end_turn"
+    streamed = b"".join([c async for c in bridge.sse(events(), "m", 10)]).decode()
+    assert '"stop_reason": "end_turn"' in streamed and "tool_use" not in streamed
+
+    async def called():
+        yield "done", TurnResult(finish_reason="stop", tool_calls=[ToolCall("c1", "Read", "{}")])
+    assert (await bridge.message(called(), "m", 10))["stop_reason"] == "tool_use"       # a call is a call, whatever it says
+    for finish, stop in (("stop", "end_turn"), ("length", "max_tokens"), (None, "end_turn")):
+        async def plain():
+            yield "done", TurnResult(content="x", finish_reason=finish)
+        assert (await bridge.message(plain(), "m", 10))["stop_reason"] == stop

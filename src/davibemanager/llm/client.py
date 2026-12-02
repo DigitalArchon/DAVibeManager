@@ -6,6 +6,7 @@ import codecs
 import contextvars
 import hashlib
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator
@@ -289,7 +290,9 @@ class LLMClient:
                     raise RuntimeError(f"the provider's stream held a line that isn't a chunk: {data[:200]!r}")
                 if parsed.get("error"):
                     error = parsed["error"]
-                    message = error.get("message") if isinstance(error, dict) else None
+                    # its words, written as an object's message or as they are ({"error": "model overloaded"}, which
+                    # was told as "An error occurred during streaming", until Dec 2026)
+                    message = error.get("message") if isinstance(error, dict) else error
                     raise APIError(message if isinstance(message, str) and message else "An error occurred during streaming",
                                    response.http_request, body=error)
                 for event in acc.feed(ChatCompletionChunk.model_construct(**parsed)):
@@ -326,8 +329,21 @@ class LLMClient:
             resp = await self._client.chat.completions.create(model=model, messages=messages, **_split_params(params))
         finally:
             WHOLE_BODY.reset(whole)
-        self.last_usage = resp.usage.model_dump() if resp.usage else None     # what it cost (Engine.spend)
-        return resp.choices[0].message.content or ""
+        # An answer with no reply in it (no choices: an error told with HTTP 200, a web page where the API was
+        # expected) is said so, as the stream's is (_no_stream). Until Dec 2026 it was Python's own error ("list index
+        # out of range", "'NoneType' object is not subscriptable")
+        choices = getattr(resp, "choices", None)
+        message = getattr(choices[0], "message", None) if isinstance(choices, list) and choices else None
+        if message is None:
+            error = getattr(resp, "error", None)
+            said = error.get("message") if isinstance(error, dict) else error
+            raise ProviderError("the provider answered with no reply in it"
+                                + (f": {said[:300]}" if isinstance(said, str) and said.strip()
+                                   else ", not what a chat endpoint sends (an address without its /v1, say)"))
+        usage = getattr(resp, "usage", None)
+        # what it cost (Engine.spend)
+        self.last_usage = usage.model_dump() if hasattr(usage, "model_dump") else usage if isinstance(usage, dict) else None
+        return getattr(message, "content", None) or ""
 
 
 def _no_stream(response) -> ProviderError:
@@ -532,7 +548,10 @@ class StreamAccumulator:
 
     def finish(self) -> TurnResult:
         self.result.tool_calls = list(self._calls)
-        for i, call in enumerate(self.result.tool_calls):
+        for call in self.result.tool_calls:
             if not call.id:
-                call.id = f"call_{i}"
+                # a server that names no call: an id of its own for each, never the same twice in a conversation. It was
+                # "call_0" for the first call of every reply, so Claude Code, which tells a tool's use and its result
+                # apart by this id, had many of the same one in a conversation (until Dec 2026)
+                call.id = f"call_{secrets.token_hex(8)}"
         return self.result
