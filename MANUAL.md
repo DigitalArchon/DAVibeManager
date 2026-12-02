@@ -220,7 +220,7 @@ more but costs more each time on a model paid per use, and is slower. Settings w
 holds less than the size chosen. A change applies from the chat's next message.
 
 **Settings → The assistant → How hard it thinks** sets how long the assistant thinks before each
-step: Low (the default), Medium, High or Max. Thinking longer can help with hard problems, but is
+step: Low, Medium (the default), High or Max. Thinking longer can help with hard problems, but is
 slower and, on a model paid per use, costs more: in a test of GLM 5.3 in Claude Code on four coding
 tasks (November 2026, each twice at low and at high, scored by tests the model never saw), both
 passed every test, and High took about four times as long. It applies to whichever model you

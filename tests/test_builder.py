@@ -1418,16 +1418,16 @@ async def test_claude_code_is_told_where_to_compact_and_a_change_restarts_it(bui
 async def test_claude_code_is_started_at_how_hard_it_thinks_and_a_change_restarts_it(builder_env):
     from davibemanager.engine import UserError
     engine, _, _, clients = builder_env
-    assert engine.cfg.settings.builder_reasoning == "low"
+    assert engine.cfg.settings.builder_reasoning == "medium"
     engine._script = said("Hello.")
     engine.send("Hi")
     await wait_for(lambda: len(engine.conv.chat) == 2, "the answer")
-    assert clients[-1].options.effort == "low"
+    assert clients[-1].options.effort == "medium"
     for wrong in ("xhigh", "none", "", None, True):
         with pytest.raises(UserError, match="low, medium, high or max"):
             engine.save_settings({"builder_reasoning": wrong})
     first = engine.builder
-    engine.save_settings({"builder_reasoning": "low"})          # the same: nothing to restart
+    engine.save_settings({"builder_reasoning": "medium"})       # the same: nothing to restart
     assert not engine._builder_stale
     engine.save_settings({"builder_reasoning": "max"})
     engine.send("Again")
@@ -1435,13 +1435,15 @@ async def test_claude_code_is_started_at_how_hard_it_thinks_and_a_change_restart
     assert engine.builder is not first and clients[-1].options.effort == "max"
 
 
-def test_how_hard_the_assistant_thinks_is_low_unless_chosen_and_read_back():
+def test_how_hard_the_assistant_thinks_is_medium_unless_chosen_and_read_back():
+    """Medium since Dec 2026 (low from Nov 17): a coding assistant reasons at medium or high. A saved choice,
+    low included, stays."""
     from davibemanager import config
-    assert config.Settings().builder_reasoning == "low"
+    assert config.Settings().builder_reasoning == "medium"
     for chosen in ("low", "medium", "high", "max"):
         assert config.from_dict({"settings": {"builder_reasoning": chosen}}).settings.builder_reasoning == chosen
     for wrong in ("xhigh", "none", "", 3):
-        assert config.from_dict({"settings": {"builder_reasoning": wrong}}).settings.builder_reasoning == "low"
+        assert config.from_dict({"settings": {"builder_reasoning": wrong}}).settings.builder_reasoning == "medium"
 
 
 def test_where_the_assistant_compacts_is_200k_unless_chosen_and_read_back():
