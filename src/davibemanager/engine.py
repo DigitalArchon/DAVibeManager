@@ -2994,8 +2994,11 @@ class Engine:
             raise UserError(f"The search failed: {e}") from None
         text = websearch.format_for_model(query, out["provider"], out["results"])
         # results are untrusted: text aimed at the assistant in them is named to it and to the user (as DA
-        # Toolkit does), and what no one can see in them (a sentence in tag characters) never reaches it
-        warnings = suspicious(text)
+        # Toolkit does), and what no one can see in them (a sentence in tag characters) never reaches it.
+        # Only what came from the web is looked at: the first paragraph is the app's own heading, which quotes the
+        # query, and a search for "openai streaming tool_calls delta" or "how to write a system prompt" was said to
+        # have brought back instructions, whatever it found (until Dec 2026)
+        warnings = suspicious(text.partition("\n\n")[2])
         text = defang(visible(text))
         self._network_event({"kind": "search", "provider": out["provider"], "query": query, "status": 200,
                              "results": len(out["results"]), "cost": out["cost"],
