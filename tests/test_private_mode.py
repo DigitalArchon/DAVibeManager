@@ -48,8 +48,10 @@ LISTED = ["private/gemma4-31b:thinking", "private/glm-5-3", "private/kimi-k3"]  
 
 
 class Relay:
-    def __init__(self, replies=None, private_header="tinfoil", listed=LISTED, preflight_status=200, preflight_text=""):
+    def __init__(self, replies=None, private_header="tinfoil", listed=LISTED, preflight_status=200, preflight_text="",
+                 scope=SCOPE, upstream="glm-5-3"):
         self.replies = list(replies or [(200, TOOL_REPLY)])
+        self.scope, self.upstream = scope, upstream     # what the preflight answers
         self.private_header = private_header
         self.listed = listed                    # the relay's public list of Private Mode models
         self.preflight_status = preflight_status
@@ -75,7 +77,7 @@ class Relay:
             if self.preflight_text:
                 return httpx.Response(self.preflight_status, text=self.preflight_text)
             return httpx.Response(self.preflight_status, json={"error": {"message": "nope"}})
-        return httpx.Response(200, json={"cacheScope": SCOPE, "upstreamModel": "glm-5-3"})
+        return httpx.Response(200, json={"cacheScope": self.scope, "upstreamModel": self.upstream})
 
     def transport(self, key, proxy=None):
         self.keys.append(key)
@@ -162,6 +164,21 @@ async def test_sealed_request_protocol():
     assert headers["x-tinfoil-enclave-url"] == "https://enclave.tinfoil.example"
     assert headers["x-nanogpt-private-model"] == "private/glm-5-3"
 
+
+@pytest.mark.parametrize("scope", ["zz" * 32, "ab" * 31, "ab" * 32 + "x", "ab" * 31 + "a\u0663"])
+async def test_a_cache_scope_that_isnt_64_hexadecimal_characters_sends_nothing(scope):
+    """As the proxy holds it (preflight.js): the scope is hashed into a header, so a malformed one says the
+    relay didn't establish cache isolation. Until Dec 2026 its length alone was checked."""
+    relay = Relay(scope=scope)
+    with pytest.raises(PrivateModeError, match="didn't say where to send the request"):
+        await collect(relay.client())
+    assert relay.preflights and relay.requests == []
+
+
+async def test_a_cache_scope_in_capitals_or_with_spaces_around_it_is_taken_as_the_proxy_takes_it():
+    relay = Relay(scope=" " + "AB" * 32 + "\n")
+    await collect(relay.client())
+    assert relay.requests[0][1]["x-nanogpt-private-cache-scope"] == hashlib.sha256(("AB" * 32).encode()).hexdigest()
 
 async def test_refuses_reply_not_marked_private():
     relay = Relay(private_header=None)

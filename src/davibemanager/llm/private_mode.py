@@ -533,7 +533,9 @@ class PrivateModeClient:
             raise PrivateModeError("NanoGPT's Private Mode check didn't say where to send the request")
         scope = str(data.get("cacheScope") or "").strip()
         upstream = str(data.get("upstreamModel") or "").strip()
-        if len(scope) != 64 or not upstream:
+        # 64 hexadecimal characters, as the proxy holds it (its preflight.js): until Dec 2026 the
+        # length alone was checked
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", scope) or not upstream:
             raise PrivateModeError("NanoGPT's Private Mode check didn't say where to send the request")
         return scope, upstream
 
