@@ -295,7 +295,7 @@ def test_tor_and_its_libraries_are_pinned_over_https():
     """tor from the Tor Project's own repository, its libraries from Launchpad's file store (which keeps every
     version), each by its sha256, the archive key by its fingerprint: the same files SealedLore pins."""
     tor, deb = _pin("TOR_VERSION"), _pin("TOR_DEB")
-    assert tor == "0.4.9.17"
+    assert tor == "0.4.9.18"
     assert re.fullmatch(rf"tor_{re.escape(tor)}-1~jammy\+\d+_amd64\.deb", deb), deb
     assert _pin("TOR_URL").replace("$TOR_DEB", deb) == f"https://deb.torproject.org/torproject.org/pool/main/t/tor/{deb}"
     assert re.fullmatch(r"[0-9a-f]{64}", _pin("TOR_SHA256"))
@@ -307,6 +307,19 @@ def test_tor_and_its_libraries_are_pinned_over_https():
         assert re.fullmatch(r"[a-z0-9.+-]+_[A-Za-z0-9.+~:-]+_amd64\.deb", file), file
         assert re.fullmatch(r"[0-9a-f]{64}", sum_), file
     assert 'fetch "$UBUNTU_FILES/${file//\\~/%7E}" "$sum" "/cache/debs/$file"' in BUILD
+
+
+def test_tors_libraries_carry_ubuntus_security_fixes():
+    """tor 0.4.9.18 (Dec 2 2026) with the OpenSSL and libevent it loads as Ubuntu fixed them in Nov 2026: OpenSSL
+    3.0.2-0ubuntu1.31 (CVE-2026-107493, -107496, -121482, -84786) and libevent 2.1.12-stable-1ubuntu0.3
+    (CVE-2026-63379, HTTP request smuggling), as SealedLore 3.6.0b1 brings. An older pin is a step back."""
+    def revision(version, prefix):
+        assert version.startswith(prefix), version
+        return tuple(int(part) for part in version[len(prefix):].split("."))
+    versions = {file.split("_")[0]: file.split("_")[1] for file, _sum in _library_debs()}
+    assert revision(versions["libssl3"], "3.0.2-0ubuntu") >= (1, 31)
+    assert revision(versions["libevent-2.1-7"], "2.1.12-stable-1ubuntu") >= (0, 3)
+    assert tuple(int(part) for part in _pin("TOR_VERSION").split(".")) >= (0, 4, 9, 18)
 
 
 def test_the_build_takes_tor_and_exactly_the_libraries_it_loads_and_checks_them():
@@ -426,6 +439,11 @@ def test_the_fallback_is_this_projects_own_release_asset_named_as_github_keeps_i
 def test_the_checker_reads_the_pins_it_checks():
     check = (PACKAGING / "check-tor-debs.sh").read_text()
     assert 'source "$HERE/pins.sh"' in check
-    for name in ("TOR_ARCHIVE_KEY", "TOR_DEB", "TOR_SHA256", "TOR_LIBRARY_DEBS"):
+    for name in ("TOR_ARCHIVE_KEY", "TOR_DEB", "TOR_SHA256", "TOR_LIBRARY_DEBS", "TOR_DSC_SHA256", "TOR_DIFF_SHA256",
+                 "TOR_SOURCE_SHA256"):
         assert f"${name}" in check or f"${{{name}" in check, name
     assert "gpgv --keyring" in check
+    # the source files the notice names, against the Sources index the signed InRelease gives
+    assert 'index "$WORK/tor.InRelease" main/source/Sources.gz' in check
+    for name in ("tor_$TOR_PACKAGE.dsc", "tor_$TOR_PACKAGE.diff.gz", "tor_$TOR_VERSION.orig.tar.gz"):
+        assert name in check, name

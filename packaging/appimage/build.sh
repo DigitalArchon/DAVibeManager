@@ -296,8 +296,8 @@ is paired with another.
   https://launchpad.net/ubuntu/+source/SOURCE/VERSION (and in deb-src of the Ubuntu 22.04 archive):
 
   Library                          Ubuntu package (source)     Version                     Licence
-  libevent-2.1.so.7                libevent-2.1-7 (libevent)   2.1.12-stable-1ubuntu0.2    3-clause BSD
-  libssl.so.3, libcrypto.so.3      libssl3 (openssl)           3.0.2-0ubuntu1.30           Apache 2.0
+  libevent-2.1.so.7                libevent-2.1-7 (libevent)   2.1.12-stable-1ubuntu0.3    3-clause BSD
+  libssl.so.3, libcrypto.so.3      libssl3 (openssl)           3.0.2-0ubuntu1.31           Apache 2.0
   libz.so.1                        zlib1g (zlib)               1:1.2.11.dfsg-2ubuntu9.2    zlib
   liblzma.so.5                     liblzma5 (xz-utils)         5.2.5-2ubuntu1.2            public domain
   libzstd.so.1                     libzstd1 (libzstd)          1.4.8+dfsg-3build1          BSD or GPL-2
@@ -309,7 +309,7 @@ is paired with another.
   libgpg-error.so.0                libgpg-error0 (libgpg-error) 1.43-3                     LGPL 2.1 or later
 
   OpenSSL is Ubuntu's 3.0.2, with the security fixes Ubuntu has backported to it
-  (3.0.2-0ubuntu1.30); tor --version names it 3.0.2.
+  (3.0.2-0ubuntu1.31); tor --version names it 3.0.2.
 
 - Replacing them: extract the AppImage and put your own tor and libraries in usr/lib/tor, or run the
   AppImage with DVM_TOR set to the path of another tor.

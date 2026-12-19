@@ -6,7 +6,10 @@
 # For the pins in pins.sh: Tor's archive key, fetched over https from
 # deb.torproject.org, must have the fingerprint TOR_ARCHIVE_KEY; the jammy
 # InRelease must be signed by it (gpgv), and the Packages index it signs must
-# list TOR_DEB with TOR_SHA256. Ubuntu's jammy, jammy-updates and
+# list TOR_DEB with TOR_SHA256, and the Sources index it signs the Debian
+# source's .dsc, .diff.gz and orig.tar.gz (Tor's tarball) with TOR_DSC_SHA256,
+# TOR_DIFF_SHA256 and TOR_SOURCE_SHA256, the files the notice names and the
+# release TOR_FALLBACK_URL names carries. Ubuntu's jammy, jammy-updates and
 # jammy-security InRelease must be signed by Ubuntu's archive key (the
 # ubuntu-keyring package's, or UBUNTU_KEYRING), and each of TOR_LIBRARY_DEBS
 # must be in one of their Packages indexes with its sha256. It also says where
@@ -61,6 +64,23 @@ get "$TOR_REPO/dists/jammy/InRelease" "$WORK/tor.InRelease"
 signed "$WORK/tor.gpg" "$WORK/tor.InRelease"
 index "$WORK/tor.InRelease" main/binary-amd64/Packages \
     "$TOR_REPO/dists/jammy/main/binary-amd64/Packages" "$WORK/tor.Packages"
+# The Debian source the notice names: its .dsc and .diff.gz (on the release beside the package) and
+# its orig.tar.gz, Tor's own tarball. (deb.torproject.org answers for Sources with Sources.gz's
+# bytes, so the .gz: SealedLore's check-tor-debs.sh.)
+index "$WORK/tor.InRelease" main/source/Sources.gz \
+    "$TOR_REPO/dists/jammy/main/source/Sources.gz" "$WORK/tor.Sources.gz"
+gzip -dc "$WORK/tor.Sources.gz" > "$WORK/tor.Sources"
+TOR_PACKAGE="${TOR_DEB#tor_}" && TOR_PACKAGE="${TOR_PACKAGE%_amd64.deb}"
+for pin in "tor_$TOR_PACKAGE.dsc $TOR_DSC_SHA256" "tor_$TOR_PACKAGE.diff.gz $TOR_DIFF_SHA256" \
+           "tor_$TOR_VERSION.orig.tar.gz $TOR_SOURCE_SHA256"; do
+    read -r file sum <<< "$pin"
+    if ! awk -v s="$sum" -v f="$file" '$1 == s && $3 == f {found = 1} END {exit !found}' \
+        "$WORK/tor.Sources"; then
+        echo "FAIL: $file isn't in the signed Sources index with sha256 $sum" >&2
+        exit 1
+    fi
+    echo "ok: $file"
+done
 
 echo "Ubuntu's archive key"
 if ! gpg --show-keys --with-colons "$UBUNTU_KEYRING" 2>/dev/null | grep -q ":$UBUNTU_KEY:"; then

@@ -12,7 +12,7 @@ release from its commit and get the same file, byte for byte.
 | The Claude Code CLI, inside the pinned `claude-agent-sdk` (its hash is in `workspace/pins.py`) | The tray: XApp (Mint), Ayatana or AppIndicator (KDE, CachyOS) |
 | PyGObject and pycairo, built from pinned sources | The Secret Service keyring (GNOME Keyring, KWallet) |
 | A fallback `libgirepository-2.0` for hosts that lack it | `xdg-open`, `lspci` (optional) |
-| tor 0.4.9.17, unmodified from the Tor Project's own Ubuntu 22.04 package, and the Ubuntu 22.04 packages of exactly the libraries it loads (each pinned with its hash in `appimage/pins.sh`, checked against the repositories' signed indexes by `appimage/check-tor-debs.sh`), for sync; their licences in `usr/share/licenses/tor` | |
+| tor 0.4.9.18, unmodified from the Tor Project's own Ubuntu 22.04 package, and the Ubuntu 22.04 packages of exactly the libraries it loads (each pinned with its hash in `appimage/pins.sh`, checked against the repositories' signed indexes by `appimage/check-tor-debs.sh`), for sync; their licences in `usr/share/licenses/tor` | |
 
 WebKitGTK is deliberately **not** bundled: it renders the AI's output, so it should get the
 distribution's security updates, not wait for a DA Vibe Manager release. Without it, DA Vibe
@@ -80,12 +80,15 @@ needs; `UPGRADE=1` moves everything.
 
 The Tor Project's repository keeps only the current tor, so the same package is also an asset of the
 DA Vibe Manager release that first carried it (`TOR_FALLBACK_URL` in `appimage/pins.sh`: for tor
-0.4.9.17, v0.1.0b16's `tor_0.4.9.17-1.jammy.1_amd64.deb`, named without the `~` and `+` GitHub
-doesn't keep). A build tries deb.torproject.org first and that asset when it fails or no longer has
-the file; either way the file must have the pinned sum, or the build stops. So any tag can be
-rebuilt. A tor bump points `TOR_FALLBACK_URL` at the release it comes with, and that release uploads
-the package and the Debian source's `.dsc` and `.diff.gz` under the names the notice in
-`usr/share/licenses/tor/NOTICE.txt` gives (the source tarball stays on archive.torproject.org).
+0.4.9.18, v0.1.0b22's `tor_0.4.9.18-1.jammy.1_amd64.deb`, named without the `~` and `+` GitHub
+doesn't keep; tor 0.4.9.17's is on v0.1.0b16). A build tries deb.torproject.org first and that
+asset when it fails or no longer has the file; either way the file must have the pinned sum, or the
+build stops. So any tag can be rebuilt. A tor bump points `TOR_FALLBACK_URL` at the release it
+comes with, and that release uploads the package and the Debian source's `.dsc` and `.diff.gz`
+under the names the notice in `usr/share/licenses/tor/NOTICE.txt` gives (the source tarball stays
+on archive.torproject.org). `appimage/check-tor-debs.sh` checks all three source files' sums
+against the Sources index Tor's signed InRelease gives, and the package's against its Packages
+index.
 
 ## What is pinned, and where
 
