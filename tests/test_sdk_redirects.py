@@ -430,3 +430,20 @@ def test_the_sdks_caches_are_pointed_where_nothing_can_be_made(sdk, monkeypatch)
     monkeypatch.delattr(sys.modules["tinfoil.attestation.verify_sev"], "_VCEK_CACHE_DIR")
     with pytest.raises(sdk_guard.Unguarded, match="verify_sev has no _VCEK_CACHE_DIR"):
         sdk_guard.guard_files()
+
+
+def test_a_source_install_takes_only_the_sigstore_and_tuf_the_guard_knows():
+    """The guard rests on sigstore 4.5's and tuf 7.0's internals and refuses any other, so every attestation would
+    be refused: sigstore 4.6.0 came out in Nov 2026, and a source install (pip install -e .) took it, the lock's
+    4.5.1 being the AppImage's alone. pyproject.toml holds both to the lock's line (SealedLore's 4fe547c, DA
+    Toolkit's 618daec)."""
+    import tomllib
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+
+    deps = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]["dependencies"]
+    allowed = {r.name: r.specifier for r in map(Requirement, deps)}
+    assert "sigstore" in allowed and "tuf" in allowed, "pyproject.toml must bound sigstore and tuf"
+    assert "4.5.1" in allowed["sigstore"] and "4.6.0" not in allowed["sigstore"]
+    assert "7.0.1" in allowed["tuf"] and "7.1.0" not in allowed["tuf"]
