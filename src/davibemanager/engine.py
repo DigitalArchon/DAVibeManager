@@ -11,7 +11,6 @@ sandbox, only ever gives second opinions.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import platform
