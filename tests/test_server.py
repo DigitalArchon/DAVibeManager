@@ -154,6 +154,22 @@ def test_an_event_is_sent_as_it_was_when_it_happened(tmp_path):
         assert ws.receive_json()["type"] == "chat"
 
 
+async def test_a_path_with_a_trailing_newline_reaches_no_route(tmp_path):
+    """Starlette before 1.11.1 routed /api/state%0A as /api/state (its route patterns ended in `$`, which matches before
+    a final newline: GHSA-r9ph-x68w-rx5r). The window's gate decides on the exact path (the token for all of /api/
+    but /api/launch), so that never let a request past it here; it reaches no route now at all."""
+    def make(emit):
+        e = Engine(Config(), emit, tmp_path, save_config=lambda c: None)
+        e.start_workspace = lambda: None
+        return e
+    app = create_app("secret", make)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
+            assert (await c.get("/api/state", headers={"x-token": "secret"})).status_code == 200
+            assert (await c.get("/api/state%0A", headers={"x-token": "secret"})).status_code == 404
+            assert (await c.post("/api/launch%0A", json={"code": "x"})).status_code == 403     # the gate's, as before
+
+
 async def _gate_call(headers, path="/api/send"):
     """WindowGate on one POST: (status, response headers, app reached, body read)."""
     from davibemanager.server.app import WindowGate

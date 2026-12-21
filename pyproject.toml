@@ -15,6 +15,12 @@ dependencies = [
     # 0.142 brought FastAPI's own telemetry, which the app turns off with the parameter that came with it
     # (server/app.py TELEMETRY_OFF): an older one hasn't the parameter
     "fastapi>=0.142",
+    # Starlette, under FastAPI: 1.11.0 ignores a multipart request's charset, whose codec could block the event loop
+    # (GHSA-g2cf-gvmv-xqv6, high), 1.11.1 no longer routes a path with a trailing newline (GHSA-r9ph-x68w-rx5r),
+    # 1.11.2 bounds the matching of several parameters in one segment (GHSA-c375-xmjr-3hg8) and refuses a colon in
+    # StaticFiles' paths on Windows (GHSA-x93w-7jmp-whwp); Dec 2026. The app reads no forms and has no such
+    # routes; the floor keeps a relock from standing still on an older one.
+    "starlette>=1.11.2",
     # uvicorn with the two packages of its "standard" extra that it uses here: websockets (the
     # window's events socket) and httptools (which it picks up when it is there). The extra's
     # others are for what DA Vibe Manager never does: python-dotenv, pyyaml and watchfiles for env
