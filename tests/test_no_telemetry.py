@@ -30,7 +30,9 @@ HOSTILE = {
     "FASTAPI_OTEL_AUTO_CONFIGURE": "true", "SENTRY_DSN": "https://key@sentry.example/1",
     "SENTRY_TRACES_SAMPLE_RATE": "1.0", "LOGFIRE_TOKEN": "x", "DD_TRACE_ENABLED": "true",
     "NEW_RELIC_LICENSE_KEY": "x", "CLAUDE_CODE_ENABLE_TELEMETRY": "1", "DO_NOT_TRACK": "0",
-    "NODE_OPTIONS": "--require dd-trace/init",
+    "ANTHROPIC_OPEN_TELEMETRY": "true", "ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE": "content",
+    "ANTHROPIC_OPEN_TELEMETRY_TRACES_MAX_CONTENT_BYTES": "1000000", "ANTHROPIC_OPEN_TELEMETRY_PROPAGATION": "true",
+    "SSLKEYLOGFILE": "/tmp/keys.log", "NODE_OPTIONS": "--require dd-trace/init",
     "PYTHONPATH": "/opt/otel/opentelemetry/instrumentation/auto_instrumentation",
 }
 
@@ -68,6 +70,10 @@ def test_a_hand_built_environment_keeps_what_it_needs_and_loses_every_switch():
     assert not [k for k in env if k.startswith(("OTEL_EXPORTER", "OTEL_PYTHON", "FASTAPI_OTEL", "SENTRY_", "LOGFIRE_",
                                                 "DD_", "NEW_RELIC_"))]
     assert "CLAUDE_CODE_ENABLE_TELEMETRY" not in env and "NODE_OPTIONS" not in env and "PYTHONPATH" not in env
+    assert "SSLKEYLOGFILE" not in env                      # every TLS session's keys, for anyone with the file
+    # Anthropic's SDK (2.x): no spans of its calls, none of their text, no trace context on its requests
+    assert not [k for k in env if k.startswith("ANTHROPIC_OPEN_TELEMETRY_TRACES")]
+    assert env["ANTHROPIC_OPEN_TELEMETRY"] == "false" and env["ANTHROPIC_OPEN_TELEMETRY_PROPAGATION"] == "false"
     assert {k: env[k] for k in no_telemetry.OFF} == {k: v for k, (v, _why) in no_telemetry.OFF.items()}
     assert env["OTEL_SDK_DISABLED"] == "true" and env["DO_NOT_TRACK"] == "1"           # set back to off
     kept = no_telemetry.child_environment({"NODE_OPTIONS": "--max-old-space-size=4096", "PYTHONPATH": "/srv/app"})
@@ -99,7 +105,11 @@ def test_the_process_is_sealed_and_says_what_would_be_wrong(monkeypatch):
      ["OpenTelemetry_Exporter_OTLP_Proto_HTTP", "opentelemetry-instrumentation-asgi"]),
     (["sentry-sdk", "Sentry_SDK", "posthog", "ddtrace", "logfire", "requests"], ["Sentry_SDK", "ddtrace", "logfire",
                                                                                   "posthog", "sentry-sdk"]),
-    (["opentelemetry-api", "opentelemetry-semantic-conventions", "statsmodels", "segment-tree"], []),
+    (["azure-monitor-opentelemetry", "azure_monitor_opentelemetry_exporter", "opentelemetry-resourcedetector-gcp",
+      "opentelemetry-resource-detector-azure", "airbrake", "raygun4py", "pyroscope-io", "honeycomb-beeline", "beeline"],
+     ["airbrake", "azure-monitor-opentelemetry", "azure_monitor_opentelemetry_exporter", "honeycomb-beeline",
+      "opentelemetry-resource-detector-azure", "opentelemetry-resourcedetector-gcp", "pyroscope-io", "raygun4py"]),
+    (["opentelemetry-api", "opentelemetry-semantic-conventions", "statsmodels", "segment-tree", "anthropic"], []),
 ])
 def test_the_packages_that_exist_to_send_telemetry_are_known_by_their_names(names, found):
     assert no_telemetry.denied(names) == found

@@ -638,8 +638,9 @@ their versions. The gateway passes none of Claude Code's on either.
 
 - **Nothing can turn it on.** As it starts, before anything else, the app takes out of its environment
   every variable that could switch telemetry on (`OTEL_*`, `FASTAPI_OTEL_*`, `SENTRY_*`, `LOGFIRE_*`,
-  `DD_*`, `NEW_RELIC_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`, and a `NODE_OPTIONS` or `PYTHONPATH` that
-  loads a tracer), and sets the off switches libraries and programs honour (`OTEL_SDK_DISABLED`,
+  `DD_*`, `NEW_RELIC_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`, `ANTHROPIC_OPEN_TELEMETRY_*`, a `NODE_OPTIONS` or
+  `PYTHONPATH` that loads a tracer, and `SSLKEYLOGFILE`, with which TLS libraries write down the keys that
+  open their encrypted traffic), and sets the off switches libraries and programs honour (`OTEL_SDK_DISABLED`,
   `DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`,
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and others). Every program it starts inherits that: the
   commands you approve, Podman, and Claude Code in the sandbox, which is also given those off

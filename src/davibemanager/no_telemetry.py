@@ -44,6 +44,12 @@ SWITCHES: dict[str, str] = {
     "DD_": "Datadog's tracers read where their agent is and what to trace",
     "NEW_RELIC_": "New Relic's agents read their licence key and what to send",
     "CLAUDE_CODE_ENABLE_TELEMETRY": "Claude Code exports its usage through OpenTelemetry when it is set",
+    "ANTHROPIC_OPEN_TELEMETRY_": "Anthropic's Python SDK (2.x) traces every call by default, into whatever "
+                                 "OpenTelemetry provider is set; ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE=content "
+                                 "puts the requests' and replies' text into its spans, _TRACES_MAX_CONTENT_BYTES how "
+                                 "much of it (read only by a client made without an open_telemetry option)",
+    "SSLKEYLOGFILE": "TLS libraries (OpenSSL's users, Python's ssl, NSS, Node) write each connection's session keys "
+                     "to that file, and anyone with the file can read the encrypted traffic",
 }
 
 # The off switches, each with what honours it: set in this process's environment, and so in every program it
@@ -62,6 +68,11 @@ OFF: dict[str, tuple[str, str]] = {
     "NEXT_TELEMETRY_DISABLED": ("1", "Next.js, when an app is built from its source"),
     "DOTNET_CLI_TELEMETRY_OPTOUT": ("1", "the .NET SDK, likewise"),
     "PIP_DISABLE_PIP_VERSION_CHECK": ("1", "pip asks PyPI whether a newer pip is out: a version ping"),
+    "ANTHROPIC_OPEN_TELEMETRY": ("false", "Anthropic's Python SDK (2.x) makes no spans of its calls (a client made "
+                                          "without an open_telemetry option; one made with open_telemetry=False "
+                                          "makes none whatever this says)"),
+    "ANTHROPIC_OPEN_TELEMETRY_PROPAGATION": ("false", "nor does it put a trace's context (traceparent) on its "
+                                                      "requests"),
 }
 
 # Variables that can load a tracer into a program started from here (Node's --require, a Python sitecustomize
@@ -77,6 +88,7 @@ TELEMETRY_MODULES = (
     "opentelemetry.sdk", "opentelemetry.instrumentation", "opentelemetry.distro", "opentelemetry.exporter",
     "ddtrace", "newrelic", "logfire", "elasticapm", "scout_apm", "rollbar", "bugsnag", "honeybadger",
     "applicationinsights", "opencensus", "posthog", "mixpanel", "amplitude", "statsig", "segment",
+    "azure.monitor.opentelemetry", "airbrake", "raygun4py", "pyroscope", "beeline",
 )
 
 # Distributions (as pip names them) that exist to send telemetry: none may be in a lock, or in what an
@@ -86,7 +98,9 @@ DENIED_DISTRIBUTIONS = (
     r"opentelemetry-distro", r"opentelemetry-propagator-.*", r"sentry-sdk", r"raven", r"ddtrace", r"datadog",
     r"newrelic", r"logfire", r"elastic-apm", r"scout-apm", r"rollbar", r"bugsnag", r"honeybadger",
     r"applicationinsights", r"opencensus(-.*)?", r"posthog", r"mixpanel", r"amplitude(-analytics)?", r"statsig",
-    r"segment-analytics-python", r"analytics-python", r"snowplow-tracker",
+    r"segment-analytics-python", r"analytics-python", r"snowplow-tracker", r"azure-monitor-opentelemetry(-.*)?",
+    r"opentelemetry-resourcedetector-.*", r"opentelemetry-resource-detector-.*", r"airbrake", r"raygun4py",
+    r"pyroscope-io", r"honeycomb-beeline",
 )
 
 # FastAPI's own telemetry, all of it off: FastAPI(telemetry=FASTAPI_TELEMETRY_OFF) (the parameter came with
