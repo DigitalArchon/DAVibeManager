@@ -44,8 +44,8 @@ FORWARD = (
     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "MCP_TOOL_TIMEOUT",
     "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS",
     # the off switches of no_telemetry.OFF: Claude Code's usage and error reports and its OpenTelemetry, and
-    # those of what it runs (the image sets some of them too)
-    *no_telemetry.OFF,
+    # those of what it runs (the image sets some of them too); and git's fixed User-Agent (podman.GIT_AGENT)
+    *no_telemetry.OFF, "GIT_HTTP_USER_AGENT",
 )
 # A command still running after a minute (a build, a compile) goes on in the background by itself, so
 # its turn can end and the user can talk with the assistant meanwhile; it is woken when the command
@@ -251,7 +251,7 @@ class BuilderSession:
             # with no telemetry switched on, and every off switch set (no_telemetry.child_environment), which
             # the wrapper passes into the container (FORWARD)
             env=no_telemetry.child_environment({
-                **self._env(), "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
+                **self._env(), "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1", "GIT_HTTP_USER_AGENT": podman.GIT_AGENT,
                 "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS": str(AUTO_BACKGROUND_MS),
                 "BASH_DEFAULT_TIMEOUT_MS": str(BACKGROUND_LIMIT_MS)}),
             stderr=self._stderr,

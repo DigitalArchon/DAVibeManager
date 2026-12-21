@@ -329,3 +329,19 @@ def test_the_build_stops_when_the_appimage_would_carry_one(tmp_path):
     (site / "sentry_sdk-2.40.0.dist-info").rmdir()
     assert subprocess.run([sys.executable, "-I", "-S", "-c", code, str(MODULE)], capture_output=True, text=True,
                           timeout=60).returncode == 0
+
+
+def test_gits_requests_from_the_sandbox_carry_a_fixed_user_agent(tmp_path):
+    """git's own User-Agent says its version (git/2.43.0): every git the sandbox runs for the app (its commands as the
+    agent, the official repositories' mirrors) and for the assistant (Claude Code's environment, which the wrapper
+    passes in) sends the app's fixed one."""
+    from davibemanager.workspace import podman
+    assert podman.GIT_AGENT == "DAVibeManager"
+    agent = dict(a.split("=", 1) for a in podman.AGENT_ENV if a != "-e")
+    assert agent["GIT_HTTP_USER_AGENT"] == podman.GIT_AGENT
+    import inspect
+    assert '"-e", f"GIT_HTTP_USER_AGENT={GIT_AGENT}"' in inspect.getsource(podman.exec_mirror)
+    session = bridge.BuilderSession(container="c", wrapper=tmp_path / "claude", host=None, env=dict,
+                                    emit=lambda *a, **k: None, on_session=print, on_change=print, on_turn_end=print)
+    assert session._options().env["GIT_HTTP_USER_AGENT"] == podman.GIT_AGENT
+    assert "GIT_HTTP_USER_AGENT" in bridge.FORWARD

@@ -46,13 +46,15 @@ ROOT_ENV = ("-e", f"PATH={SYSTEM_PATH}", "-e", "HOME=/root")
 # rewrite the official repository's address (url.*.insteadOf), and a repository's own settings could
 # run programs (hooks, fsmonitor) or make commits look like others (replace refs, grafts). Settings
 # given in the environment come before the repository's own.
+# git's User-Agent on what it fetches: a fixed one, where git's own says its version (no_telemetry.py)
+GIT_AGENT = "DAVibeManager"
 AGENT_ENV = (
     "-e", f"PATH={SYSTEM_PATH}", "-e", "HOME=/home/agent", "-e", "GIT_CONFIG_GLOBAL=/dev/null",
     "-e", "GIT_NO_REPLACE_OBJECTS=1", "-e", "GIT_GRAFT_FILE=/nonexistent/dvm-no-grafts", "-e", "GIT_TERMINAL_PROMPT=0",
     "-e", "GIT_CONFIG_COUNT=3",
     "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/dev/null",
     "-e", "GIT_CONFIG_KEY_1=core.fsmonitor", "-e", "GIT_CONFIG_VALUE_1=false",
-    "-e", "GIT_CONFIG_KEY_2=diff.external", "-e", "GIT_CONFIG_VALUE_2=",
+    "-e", "GIT_CONFIG_KEY_2=diff.external", "-e", "GIT_CONFIG_VALUE_2=", "-e", f"GIT_HTTP_USER_AGENT={GIT_AGENT}",
 )
 # The official repositories' copies (the mirrors) are fetched as a user of their own, neither the
 # agent (who must not change them) nor root (git talking to a server a shared file names, with
@@ -862,6 +864,7 @@ async def exec_mirror(name: str, argv: list[str], *, timeout: float = 1800) -> t
     ender = _ender(name, MIRROR_USER, timeout)
     return await run([podman(), "exec", "-u", MIRROR_USER, "-w", "/", "-e", f"PATH={SYSTEM_PATH}",
                       "-e", f"HOME={MIRROR_HOME}", "-e", "GIT_CONFIG_GLOBAL=/dev/null", "-e", "GIT_TERMINAL_PROMPT=0",
+                      "-e", f"GIT_HTTP_USER_AGENT={GIT_AGENT}",
                       name, *bounded(argv, timeout, ender)], timeout=timeout, ended=ender and ender.end)
 
 
