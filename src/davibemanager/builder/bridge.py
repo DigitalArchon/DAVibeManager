@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from .. import no_telemetry
 from ..config import write_private
 from ..llm.prompts import builder_prompt
 from ..workspace import podman
@@ -42,6 +43,9 @@ FORWARD = (
     "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL", "MCP_TOOL_TIMEOUT",
     "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS",
+    # the off switches of no_telemetry.OFF: Claude Code's usage and error reports and its OpenTelemetry, and
+    # those of what it runs (the image sets some of them too)
+    *no_telemetry.OFF,
 )
 # A command still running after a minute (a build, a compile) goes on in the background by itself, so
 # its turn can end and the user can talk with the assistant meanwhile; it is woken when the command
@@ -244,9 +248,12 @@ class BuilderSession:
             # a message carrying an image the assistant looked at is easily over the SDK's 1 MB default
             max_buffer_size=64 * 1024 * 1024,
             # session_state_changed: when the CLI has nothing more to do (see the module's docstring)
-            env={**self._env(), "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
-                 "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS": str(AUTO_BACKGROUND_MS),
-                 "BASH_DEFAULT_TIMEOUT_MS": str(BACKGROUND_LIMIT_MS)},
+            # with no telemetry switched on, and every off switch set (no_telemetry.child_environment), which
+            # the wrapper passes into the container (FORWARD)
+            env=no_telemetry.child_environment({
+                **self._env(), "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
+                "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS": str(AUTO_BACKGROUND_MS),
+                "BASH_DEFAULT_TIMEOUT_MS": str(BACKGROUND_LIMIT_MS)}),
             stderr=self._stderr,
             # the user's patches carry no attribution lines of Claude Code's own (as JSON: a settings
             # file would be a path on this computer, not in the sandbox)

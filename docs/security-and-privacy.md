@@ -23,6 +23,7 @@ part; this says what each part does, and what it doesn't. To report a vulnerabil
 - [Your apps' code](#your-apps-code)
 - [Sync between your computers](#sync-between-your-computers)
 - [The window](#the-window)
+- [No telemetry](#no-telemetry)
 - [What is kept on this computer](#what-is-kept-on-this-computer)
 - [What the app can't protect you from](#what-the-app-cant-protect-you-from)
 - [Reporting a vulnerability](#reporting-a-vulnerability)
@@ -620,13 +621,40 @@ works on) directly with each other, through Tor, with no server and no account:
 
 The window talks to the app through a server on this computer that answers only requests carrying a
 key made for this start. Nothing about those requests goes anywhere: the server's own telemetry
-(FastAPI's OpenTelemetry tracing, metrics and logs) is off, and no environment variable
-(`FASTAPI_OTEL_AUTO_CONFIGURE`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_PYTHON_TRACER_PROVIDER` and the
-like) turns it, or any of the app's own, on. The key is never on a command line, where anyone else logged in could read
+is off, and nothing can turn it on ([No telemetry](#no-telemetry)). The key is never on a command line, where anyone else logged in could read
 it: a browser is opened on a code that works once, for a couple of minutes, and only for you. The
 folders the app runs and listens in are yours alone. A model's reply is shown with its formatting,
 cleaned first: it can't make the window load anything (a picture, an embed) or run script, and its
 links open in your browser.
+
+## No telemetry
+
+DA Vibe Manager sends nothing about itself, how you use it, your computer or its errors to anyone:
+no usage statistics, no crash or error reports, no tracing or metrics, and nothing that libraries it
+uses would send on their own. The requests you do make (to your AI provider, a search, an
+attestation's checks) go with a fixed `User-Agent: DAVibeManager` and without the headers with which
+the OpenAI SDK and others describe your computer: its operating system, processor and Python, and
+their versions. The gateway passes none of Claude Code's on either.
+
+- **Nothing can turn it on.** As it starts, before anything else, the app takes out of its environment
+  every variable that could switch telemetry on (`OTEL_*`, `FASTAPI_OTEL_*`, `SENTRY_*`, `LOGFIRE_*`,
+  `DD_*`, `NEW_RELIC_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`, and a `NODE_OPTIONS` or `PYTHONPATH` that
+  loads a tracer), and sets the off switches libraries and programs honour (`OTEL_SDK_DISABLED`,
+  `DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`,
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and others). Every program it starts inherits that: the
+  commands you approve, Podman, and Claude Code in the sandbox, which is also given those off
+  switches. OpenTelemetry, which FastAPI and the MCP library use, is held to its no-op parts, and
+  FastAPI's own telemetry is off.
+- **It refuses to run with telemetry code in it.** If something on your computer loads telemetry code
+  into every Python program (a `sitecustomize`, a `.pth` file, `PYTHONPATH`), the app doesn't start,
+  and says what it found.
+- **None is shipped.** No package that exists to send telemetry is in the AppImage: the build stops if
+  one is.
+- **You can check.** `DAVibeManager-*.AppImage --check-telemetry` (or `davibemanager
+  --check-telemetry` from source) says whether anything could send telemetry, and what.
+
+What the app does contact without you asking each time is in [Who the app talks to](#who-the-app-talks-to):
+the checks of a private or TEE model, looks for your apps' new releases, Tor for sync, and your router.
 
 ## What is kept on this computer
 

@@ -69,24 +69,18 @@ def no_core_dumps() -> None:
         pass
 
 
-def no_telemetry() -> None:
-    """Nothing of the app's own is ever sent to an OpenTelemetry collector, whatever the environment says. FastAPI
-    (0.142 on) and mcp (under the builder) trace through OpenTelemetry's API, whose global providers are deferred
-    until something sets them, and the environment can set them: OTEL_PYTHON_TRACER_PROVIDER, _METER_PROVIDER and
-    _LOGGER_PROVIDER name a provider for the API to load from whatever is installed (a source install may have the
-    OTel SDK), and FASTAPI_OTEL_AUTO_CONFIGURE=true has FastAPI add OTLP exporters to OTEL_EXPORTER_OTLP_ENDPOINT, over
-    http too (in the AppImage, which has no exporters, it stopped the app's server from starting instead). The
-    providers are set here, before anything asks for one, to the API's own no-op ones: they can't be set again,
-    by the environment or by a library, for as long as the process runs. FastAPI's own telemetry is off as well
-    (server.app.TELEMETRY_OFF). Called first thing in main, with no_core_dumps."""
-    from opentelemetry import metrics, trace
-    try:
-        from opentelemetry import logs                  # OpenTelemetry 1.46 on (opentelemetry._logs is its old name)
-    except ImportError:
-        from opentelemetry import _logs as logs
-    trace.set_tracer_provider(trace.NoOpTracerProvider())
-    metrics.set_meter_provider(metrics.NoOpMeterProvider())
-    logs.set_logger_provider(logs.NoOpLoggerProvider())
+def check_telemetry() -> list[str]:
+    """--check-telemetry: what, if anything, could send telemetry from the app as it starts (no_telemetry.problems,
+    once the server's modules are loaded, OpenTelemetry's API with them), printed for the user: [] for nothing."""
+    from . import no_telemetry
+    from .server import app as _server         # noqa: F401 - FastAPI and what it loads, as the app runs with them
+    found = no_telemetry.problems()
+    if found:
+        print("DA Vibe Manager could send telemetry:", *(f"- {p}" for p in found), sep="\n")
+    else:
+        print("DA Vibe Manager sends no telemetry: no switch for it is set, every off switch is, no telemetry code is "
+              "loaded, and OpenTelemetry's providers are its no-op ones.")
+    return found
 
 
 def _free_port() -> int:
@@ -482,7 +476,7 @@ def server_config(app, port: int) -> uvicorn.Config:
 
 def main(argv: list[str] | None = None) -> None:
     no_core_dumps()     # first: nothing the app holds is ever written out by a crash, its arguments' handling included
-    no_telemetry()      # and nothing of it is sent to a telemetry collector, whatever the environment says
+    # (nor is anything of it sent to a telemetry collector: the package's import sealed that, no_telemetry.py)
     hostenv.browsers_get_the_original_environment()       # the window's links too (pywebview's webbrowser.open)
     ap = argparse.ArgumentParser(prog="davibemanager", description="Your Linux helper, in the tray")
     mode = ap.add_mutually_exclusive_group()
@@ -494,10 +488,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-open", action="store_true",
                     help="with the browser: only print the URL (for opening it yourself)")
     ap.add_argument("--port", type=int, default=0, help="port to listen on (default: random)")
+    ap.add_argument("--check-telemetry", action="store_true",
+                    help="say whether anything here could send telemetry, then exit (docs/security-and-privacy.md)")
     args = ap.parse_args(argv)
     if args.window and args.no_open:
         # --no-open prints the address for a browser; until Nov 2026 it won over --window without a word (DA Toolkit's)
         ap.error("--no-open goes with the browser (it prints the address to open): leave out --window")
+    if args.check_telemetry:
+        found = check_telemetry()
+        raise SystemExit(1 if found else 0)
 
     from . import tray as tray_mod
     shown = threading.Event()

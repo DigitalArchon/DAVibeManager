@@ -19,7 +19,7 @@ from openai.types.chat import ChatCompletionChunk
 from ..netpolicy import check_key, check_url, is_local_host, shown
 from .errors import shown_error
 from .secure_http import (ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, ProviderError, encoded, loads,
-                          local_http_options, too_much)
+                          local_http_options, too_much, without_fingerprints)
 
 # standard: plaintext to a cloud provider. tee: runs in an enclave, but the prompt passes the
 # provider's gateway in the clear. e2ee: sealed on this machine to an attested enclave's key
@@ -174,8 +174,11 @@ def only_what_it_was_given(sdk_client) -> None:
 def reading_options(base_url: str) -> dict:
     """`local_http_options`, and what every client reading a provider's answers takes (httpx's, or
     an SDK's, which is httpx2's): only gzip and deflate asked for (secure_http.ACCEPT_ENCODING; httpx
-    asks for br too whenever brotli is installed, whose output per piece has no bound), and its
-    bodies read only so far (`capped_lines`)."""
+    asks for br too whenever brotli is installed, whose output per piece has no bound), its bodies
+    read only so far (`capped_lines`). Such a client is made with secure_http.without_fingerprints:
+    its requests go with the app's fixed User-Agent and nothing that describes this computer or the
+    SDK (the OpenAI SDK's X-Stainless-* headers named the operating system, processor, Python and
+    their versions)."""
     return {"headers": {"Accept-Encoding": ACCEPT_ENCODING}, "event_hooks": {"response": [capped_lines]},
             **local_http_options(base_url)}
 
@@ -200,8 +203,8 @@ class LLMClient:
         # takes no connection fails in seconds (CONNECT_TIMEOUT), not after the minutes a reply may take
         self._client = _OpenAI(base_url=base_url, api_key=api_key or "not-needed", max_retries=1,
                                timeout=Timeout(300, connect=CONNECT_TIMEOUT),
-                               http_client=http_client or DefaultAsyncHttpxClient(
-                                   follow_redirects=False, **reading_options(base_url)))
+                               http_client=without_fingerprints(http_client or DefaultAsyncHttpxClient(
+                                   follow_redirects=False, **reading_options(base_url))))
 
     async def list_models(self) -> list[str]:
         """The provider's models. Its answer is read here, not by the SDK, and one that isn't a list of models is said

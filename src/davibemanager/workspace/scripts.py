@@ -304,14 +304,16 @@ count = git("rev-list", "--count", f"{old}..{new}").strip()
 notes, url = "", ""
 p = urllib.parse.urlsplit(upstream)
 path = p.path.strip("/").removesuffix(".git")
+# the app's fixed User-Agent: urllib's own names Python's version (no_telemetry.py)
+AGENT = {"User-Agent": "DAVibeManager"}
 try:
     if p.hostname == "github.com":
         api = f"https://api.github.com/repos/{path}/releases/tags/{urllib.parse.quote(new)}"
-        body = json.load(urllib.request.urlopen(urllib.request.Request(api, headers={"Accept": "application/vnd.github+json"}), timeout=30))
+        body = json.load(urllib.request.urlopen(urllib.request.Request(api, headers={"Accept": "application/vnd.github+json", **AGENT}), timeout=30))
         notes, url = body.get("body") or "", body.get("html_url") or ""
     elif p.hostname and "gitlab" in p.hostname:
         api = f"https://{p.hostname}/api/v4/projects/{urllib.parse.quote(path, safe='')}/releases/{urllib.parse.quote(new, safe='')}"
-        body = json.load(urllib.request.urlopen(api, timeout=30))
+        body = json.load(urllib.request.urlopen(urllib.request.Request(api, headers=AGENT), timeout=30))
         notes = body.get("description") or ""
         url = (body.get("_links") or {}).get("self") or ""
 except Exception as e:

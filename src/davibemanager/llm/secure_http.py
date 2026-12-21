@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .. import no_telemetry
 from ..netpolicy import is_local_host, is_secure, shown
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
@@ -32,6 +33,63 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
 # is bounded (about a thousand times the piece at most), never br or zstd, whose isn't (httpx asks for
 # br whenever brotli is installed, and it is). A body sent any other way is refused unread (`encoded`).
 ACCEPT_ENCODING = "gzip, deflate"
+# What every request the app makes calls its client: the same on every computer, naming no operating system,
+# processor, runtime or version (no_telemetry.strip_fingerprints: the SDKs' own said all of those, in their
+# User-Agent and X-Stainless-* headers)
+USER_AGENT = "DAVibeManager"
+
+
+class _NoFingerprints:
+    """A client's transport, sending each request without the headers that describe this computer or the software
+    sending it, and with the app's fixed User-Agent (no_telemetry.strip_fingerprints). On a copy of the request: the
+    client's own is left as it was, for what reads it back once it is sent (the OpenAI SDK reads its
+    X-Stainless-Raw-Response there, and returned a parsed stream where a raw one was asked for when a request hook
+    took it off). httpx's and httpx2's transports alike, sync and async."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def _wire(self, request):
+        headers = type(request.headers)(request.headers)
+        no_telemetry.strip_fingerprints(headers, USER_AGENT)
+        return type(request)(request.method, request.url, headers=headers, stream=request.stream,
+                             extensions=request.extensions)
+
+    def handle_request(self, request):
+        return self.inner.handle_request(self._wire(request))
+
+    async def handle_async_request(self, request):
+        return await self.inner.handle_async_request(self._wire(request))
+
+    def close(self) -> None:
+        self.inner.close()
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+    def __enter__(self):
+        self.inner.__enter__()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.inner.__exit__(*exc)
+
+    async def __aenter__(self):
+        await self.inner.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self.inner.__aexit__(*exc)
+
+
+def without_fingerprints(client):
+    """`client` (httpx's or httpx2's, sync or async), every transport it sends through wrapped in _NoFingerprints: its
+    own, and each one a proxy is reached by (its mounts). Wrapped once, however often it is given here."""
+    if not isinstance(client._transport, _NoFingerprints):
+        client._transport = _NoFingerprints(client._transport)
+    client._mounts = {pattern: t if t is None or isinstance(t, _NoFingerprints) else _NoFingerprints(t)
+                      for pattern, t in client._mounts.items()}
+    return client
 _ASKED_ENCODINGS = {"gzip", "x-gzip", "deflate", "identity", ""}
 # A whole body (a reply not streamed, a model list, an attestation) read no further than this, as
 # decoded; an error's no further than this, the rest left unread: an error is said in a line.
@@ -220,4 +278,4 @@ def make_client(base_url: str, **kwargs: Any) -> httpx.Client:
     hooks["response"] = [*hooks.get("response", ()), refuse_insecure_redirect, capped_body]
     headers = httpx.Headers(kwargs.pop("headers", None))
     headers.setdefault("Accept-Encoding", ACCEPT_ENCODING)
-    return httpx.Client(event_hooks=hooks, headers=headers, **kwargs)
+    return without_fingerprints(httpx.Client(event_hooks=hooks, headers=headers, **kwargs))

@@ -14,7 +14,7 @@ import httpx
 from ..netpolicy import check_key, check_url
 from .client import reading_options
 from .errors import error_words
-from .secure_http import loads
+from .secure_http import loads, without_fingerprints
 
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
@@ -90,7 +90,7 @@ async def fetch_nanogpt(base_url: str, api_key: str | None, http: httpx.AsyncCli
     check_key(api_key, "NanoGPT")                           # and only one a header can carry
     # as every client built for a provider's address: a local one is reached directly, and its answer read
     # only so far (llm/client.py reading_options)
-    client = http or httpx.AsyncClient(timeout=30, **reading_options(base_url))
+    client = http or without_fingerprints(httpx.AsyncClient(timeout=30, **reading_options(base_url)))
     try:
         r = await client.get(base_url.rstrip("/") + "/models", params={"detailed": "true"},
                              headers={"Authorization": f"Bearer {api_key}"} if api_key else {})

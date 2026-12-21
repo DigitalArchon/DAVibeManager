@@ -38,7 +38,8 @@ from .llm.errors import error_words, said as one_line, shown_error
 from .llm import routes
 from .llm import privacy
 from .llm.client import capped_lines
-from .llm.secure_http import ACCEPT_ENCODING, ProviderError, is_local, loads, local_http_options
+from .llm.secure_http import (ACCEPT_ENCODING, ProviderError, is_local, loads, local_http_options,
+                              without_fingerprints)
 from .llm.params import effort_unsupported, efforts_named, fit_claude, nearest_effort, with_effort
 from . import netpolicy
 from .netpolicy import InsecureURL, check_url, is_global_ip, is_secure, key_problem, own_networks, scrubbed, shown
@@ -54,9 +55,11 @@ TLS_START = (b"\x16\x03\x01", b"\x16\x03\x02", b"\x16\x03\x03", b"\x16\x03\x04")
 MAX_HEADER = 16 * 1024
 CONNECT_TIMEOUT = 20
 # request headers passed through to the provider; everything else (auth, host, cookies, the
-# container's own idea of where it is) stays behind
-PASS_HEADERS = ("content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent", "x-stainless-retry-count",
-                "x-app")
+# container's own idea of where it is) stays behind, and so does what describes the software that sent it: Claude
+# Code's User-Agent (its version) and its SDK's X-Stainless-* headers (the operating system, processor, runtime and
+# their versions, until Dec 2026 its retry count). The gateway's own client sends the app's fixed User-Agent
+# (secure_http.without_fingerprints)
+PASS_HEADERS = ("content-type", "accept", "anthropic-version", "anthropic-beta", "x-app")
 # response headers passed back
 RETURN_HEADERS = ("content-type", "request-id", "x-request-id", "retry-after", "x-should-retry",
                   "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining")
@@ -849,9 +852,10 @@ class Gateway:
             # only gzip and deflate asked for (httpx asks for br too, brotli being installed), and the
             # provider's answer read only so far as it passes (llm/client.py capped_lines): an error's
             # to 64 KB, a reply not streamed to 32 MB, a stream's line to 32 MB
-            return httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30), follow_redirects=False,
-                                     headers={"Accept-Encoding": ACCEPT_ENCODING},
-                                     event_hooks={"response": [refuse_insecure, capped_lines]}, **options)
+            return without_fingerprints(httpx.AsyncClient(
+                timeout=httpx.Timeout(600, connect=30), follow_redirects=False,
+                headers={"Accept-Encoding": ACCEPT_ENCODING},
+                event_hooks={"response": [refuse_insecure, capped_lines]}, **options))
         if self.http is not None and not self._own_http:
             return self.http
         if url and is_local(url):

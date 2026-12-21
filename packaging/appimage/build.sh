@@ -180,6 +180,17 @@ for script in "$W"/AppDir/usr/python/bin/*; do
     fi
 done
 "$PY" -m pip uninstall -q -y pip                  # nothing is installed at run time
+# No package that exists to send telemetry is shipped (no_telemetry.DENIED_DISTRIBUTIONS: the locks are held to
+# the same list by tests/test_no_telemetry.py): the build stops, naming them
+"$PY" -I - "$W/src/src/davibemanager/no_telemetry.py" <<'PY'
+import importlib.metadata, importlib.util, sys
+spec = importlib.util.spec_from_file_location("no_telemetry", sys.argv[1])
+no_telemetry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(no_telemetry)
+found = no_telemetry.denied(d.metadata["Name"] for d in importlib.metadata.distributions())
+if found:
+    sys.exit("The AppImage would carry packages that send telemetry: " + ", ".join(found))
+PY
 # Pillow's font module (PIL/_imagingft) is the only thing that loads the FreeType, HarfBuzz
 # and Brotli it bundles (FreeType reads WOFF2 fonts with Brotli), and nothing here draws text
 # with Pillow. Brotli 1.2.0 has CVE-2026-111497, an out-of-bounds write in its decoder (Oct

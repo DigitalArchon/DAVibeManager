@@ -508,7 +508,9 @@ def _telemetry_switched_on(tmp_path):
     env = {"FASTAPI_OTEL_AUTO_CONFIGURE": "true", "FAKE_OTEL_RECORD": str(record),
            "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{collector.getsockname()[1]}",
            "OTEL_PYTHON_TRACER_PROVIDER": "fake", "OTEL_PYTHON_METER_PROVIDER": "fake",
-           "OTEL_PYTHON_LOGGER_PROVIDER": "fake"}
+           "OTEL_PYTHON_LOGGER_PROVIDER": "fake", "OTEL_SDK_DISABLED": "false",
+           "SENTRY_DSN": f"http://key@127.0.0.1:{collector.getsockname()[1]}/1", "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+           "LOGFIRE_TOKEN": "x", "DD_TRACE_ENABLED": "true", "DO_NOT_TRACK": "0"}
     return fake, env, record, collector
 
 
@@ -573,6 +575,15 @@ def test_no_environment_switches_on_telemetry_of_the_apps_own(tmp_path, sdk):
             print("providers", *(type(p).__name__ for p in (trace.get_tracer_provider(), metrics.get_meter_provider(),
                                                          _logs.get_logger_provider())), type(mcp_otel._tracer).__name__,
                   flush=True)
+            from davibemanager import no_telemetry
+            from davibemanager.hostenv import host_env
+            child = no_telemetry.problems()           # this process's, which every program it starts inherits
+            print("problems", len(child), *child, flush=True)
+            env = host_env()
+            switches = ("OTEL_EXPORTER", "OTEL_PYTHON", "SENTRY_", "FASTAPI_OTEL", "LOGFIRE_", "DD_",
+                        "CLAUDE_CODE_ENABLE")
+            print("child", sorted(k for k in env if k.startswith(switches)),
+                  env.get("OTEL_SDK_DISABLED"), env.get("DO_NOT_TRACK"), flush=True)
         engine_mod.Engine.start = start
     """
     running = AppProcess(tmp_path, prelude=prelude, path=[fake] if sdk else [], env=env)
@@ -581,6 +592,8 @@ def test_no_environment_switches_on_telemetry_of_the_apps_own(tmp_path, sdk):
         assert running.get("/api/no-such-thing").status_code == 404
         assert running.wait_for_line("providers", 10).split() == [
             "providers", "NoOpTracerProvider", "NoOpMeterProvider", "NoOpLoggerProvider", "NoOpTracer"]
+        assert running.wait_for_line("problems ", 10) == "problems 0"
+        assert running.wait_for_line("child ", 10) == "child [] true 1"           # what it starts inherits that
         running.proc.terminate()
         assert running.ended_within(20) is not None and running.proc.returncode == 0, "\n".join(running.lines)
     finally:
