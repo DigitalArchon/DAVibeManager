@@ -122,6 +122,19 @@ def test_the_base_image_and_downloads_are_pinned():
     assert 'fetch_any "/cache/$TOR_DEB" "$TOR_SHA256" "$TOR_URL" "$TOR_FALLBACK_URL"' in BUILD
 
 
+def test_python_is_a_312_with_cpythons_latest_security_fixes():
+    """The image's Python is laid out as 3.12 (usr/python/lib/python3.12, the bytecode's names, AppRun's -I),
+    so a bump stays on that line. 3.12.16 (Oct 2026) refuses the compromised eMudhra intermediates in its ssl
+    module and has Expat 2.9.0 and tarfile's link fixes; 3.12.15 has the ssl, tarfile, zipfile and urllib
+    fixes of Sep 2026. The archive is python-build-standalone's own, from the release its name gives."""
+    found = re.fullmatch(r"https://github\.com/astral-sh/python-build-standalone/releases/download/(\d{8})/"
+                         r"cpython-3\.12\.(\d+)%2B(\d{8})-x86_64-unknown-linux-gnu-install_only_stripped\.tar\.gz",
+                         re.search(r'^PBS_URL="([^"]*)"', (PACKAGING / "pins.sh").read_text(), re.M).group(1))
+    assert found, "PBS_URL is not a python-build-standalone 3.12 for x86-64 Linux"
+    release, patch, build = found.groups()
+    assert release == build and int(patch) >= 16
+
+
 # --- nothing of the build machine in the image
 
 def test_nothing_of_the_build_machine_gets_in():

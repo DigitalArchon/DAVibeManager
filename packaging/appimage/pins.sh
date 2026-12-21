@@ -6,9 +6,10 @@ BASE_IMAGE="docker.io/library/ubuntu:24.04@sha256:008173c23f95b170204355c12626cb
 # build tools come from the Ubuntu archive as it was at this moment (snapshot.ubuntu.com)
 APT_SNAPSHOT="20261022T000000Z"
 
-# Python, from python-build-standalone (relocatable, built for old glibc)
-PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20260929/cpython-3.12.14%2B20260929-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-PBS_SHA256="ef605200f8174e87ecfc308e52a88127543f85dd5c940dc5e92cab244b98a003"
+# Python, from python-build-standalone (relocatable, built for old glibc); the sum is the one the
+# release's SHA256SUMS gives. Bump it for CPython's security releases.
+PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+PBS_SHA256="482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"
 
 # AppImage type 2 runtime, static (no libfuse2 needed on the host)
 RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
