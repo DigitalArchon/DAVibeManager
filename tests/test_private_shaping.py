@@ -62,6 +62,22 @@ def test_deepseek_thinks_in_its_template_only_when_reasoning_is_asked(effort):
     assert "reasoning_effort" not in body and "thinking" not in body
 
 
+DEEPSEEK_1214 = {**DEEPSEEK, "high": {"thinking": True, "reasoning_effort": "high"},
+                 "max": {"thinking": True, "reasoning_effort": "max"}}
+
+
+@pytest.mark.parametrize("effort", LEVELS)
+def test_deepseek_v4_1_flash_1214_takes_high_and_max_as_given(effort):
+    """Proxy 0.2.35's rule for that upstream exactly (normalizeDeepSeekV4ReasoningEffort): high and max go
+    as given; low, medium and xhigh as for the other DeepSeek models; thinking as for them."""
+    body = shaped("private/deepseek-v4-1-flash-1214", "deepseek-v4-1-flash-1214", effort)
+    assert body["chat_template_kwargs"] == DEEPSEEK_1214[effort]
+    assert "reasoning_effort" not in body and "thinking" not in body
+    # an upstream it is only the start of isn't it
+    other = shaped("private/deepseek-v4-1-flash-12140", "deepseek-v4-1-flash-12140", effort)
+    assert other["chat_template_kwargs"] == DEEPSEEK[effort]
+
+
 def test_a_deepseek_thinking_model_thinks_whatever_level_is_given():
     body = shaped("private/deepseek-v4-1-flash:thinking", "deepseek-v4-1-flash", None)
     assert body["chat_template_kwargs"] == {"thinking": True}

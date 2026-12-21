@@ -556,11 +556,14 @@ def shape_body(model: str, upstream: str, messages: list[dict], tools: list[dict
         # DeepSeek V4.x: thinking in the template, on when reasoning is asked (any level but "none") or
         # for a :thinking model, and then its level there too; nothing about it at the top level. Until
         # Dec 2026 only a top-level effort was sent, and its template's default doesn't think.
+        # DeepSeek V4.1 Flash 1214 takes high and max as given, where the others' high and max are
+        # their xhigh (proxy 0.2.35, normalizeDeepSeekV4ReasoningEffort, for that upstream exactly).
         thinking = (bool(effort) and effort != "none") or model.endswith(":thinking")
         body.pop("reasoning_effort", None)
         body["chat_template_kwargs"] = {"thinking": thinking}
         if thinking and effort:
-            body["chat_template_kwargs"]["reasoning_effort"] = (
+            as_given = upstream == "deepseek-v4-1-flash-1214" and effort in ("high", "max")
+            body["chat_template_kwargs"]["reasoning_effort"] = effort if as_given else (
                 "low" if effort in ("low", "minimal") else "high" if effort == "medium" else "xhigh")
     elif upstream.startswith("gemma"):
         # Gemma 4: thinking in the template, on for the :thinking model, or when reasoning is asked above
