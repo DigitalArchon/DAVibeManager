@@ -12,7 +12,9 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "openai>=1.50",
-    "fastapi>=0.110",
+    # 0.142 brought FastAPI's own telemetry, which the app turns off with the parameter that came with it
+    # (server/app.py TELEMETRY_OFF): an older one hasn't the parameter
+    "fastapi>=0.142",
     # uvicorn with the two packages of its "standard" extra that it uses here: websockets (the
     # window's events socket) and httptools (which it picks up when it is there). The extra's
     # others are for what DA Vibe Manager never does: python-dotenv, pyyaml and watchfiles for env

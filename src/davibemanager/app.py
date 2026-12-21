@@ -69,6 +69,26 @@ def no_core_dumps() -> None:
         pass
 
 
+def no_telemetry() -> None:
+    """Nothing of the app's own is ever sent to an OpenTelemetry collector, whatever the environment says. FastAPI
+    (0.142 on) and mcp (under the builder) trace through OpenTelemetry's API, whose global providers are deferred
+    until something sets them, and the environment can set them: OTEL_PYTHON_TRACER_PROVIDER, _METER_PROVIDER and
+    _LOGGER_PROVIDER name a provider for the API to load from whatever is installed (a source install may have the
+    OTel SDK), and FASTAPI_OTEL_AUTO_CONFIGURE=true has FastAPI add OTLP exporters to OTEL_EXPORTER_OTLP_ENDPOINT, over
+    http too (in the AppImage, which has no exporters, it stopped the app's server from starting instead). The
+    providers are set here, before anything asks for one, to the API's own no-op ones: they can't be set again,
+    by the environment or by a library, for as long as the process runs. FastAPI's own telemetry is off as well
+    (server.app.TELEMETRY_OFF). Called first thing in main, with no_core_dumps."""
+    from opentelemetry import metrics, trace
+    try:
+        from opentelemetry import logs                  # OpenTelemetry 1.46 on (opentelemetry._logs is its old name)
+    except ImportError:
+        from opentelemetry import _logs as logs
+    trace.set_tracer_provider(trace.NoOpTracerProvider())
+    metrics.set_meter_provider(metrics.NoOpMeterProvider())
+    logs.set_logger_provider(logs.NoOpLoggerProvider())
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -462,6 +482,7 @@ def server_config(app, port: int) -> uvicorn.Config:
 
 def main(argv: list[str] | None = None) -> None:
     no_core_dumps()     # first: nothing the app holds is ever written out by a crash, its arguments' handling included
+    no_telemetry()      # and nothing of it is sent to a telemetry collector, whatever the environment says
     hostenv.browsers_get_the_original_environment()       # the window's links too (pywebview's webbrowser.open)
     ap = argparse.ArgumentParser(prog="davibemanager", description="Your Linux helper, in the tray")
     mode = ap.add_mutually_exclusive_group()

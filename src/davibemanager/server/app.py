@@ -38,6 +38,11 @@ from ..llm.secure_http import loads
 from ..workspace.podman import PodmanError
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+# FastAPI's own OpenTelemetry (0.142 on): spans, metrics and logs of every request, the logs with exception messages
+# and stack traces, and, where the environment says FASTAPI_OTEL_AUTO_CONFIGURE=true (with 0.142, even where it
+# says nothing), OTLP exporters to OTEL_EXPORTER_OTLP_ENDPOINT. All of it off: the app's requests carry what is on
+# the user's screen, and nothing of the app's own goes anywhere but where the user sends it (app.no_telemetry)
+TELEMETRY_OFF = {"auto_configure": False, "tracing": False, "metrics": False, "logs": False, "operation_spans": False}
 # the most a request's body may hold, said before it is read; the uploads (STREAMED) are read as they come
 # and limited as they are: a file attached (MAX_ATTACHMENT), a backup to restore, a shared app
 MAX_BODY = 16 << 20
@@ -218,7 +223,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
         finally:
             await app.state.engine.stop()
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, telemetry=TELEMETRY_OFF)
     app.router.route_class = BoundedRoute     # every body read as JSON from outside is (`BoundedRequest`)
 
     def check(t: str | None) -> bool:

@@ -3,6 +3,7 @@
 import os
 
 import httpx
+import pytest
 
 from davibemanager.config import Config
 from davibemanager.engine import Engine
@@ -431,3 +432,148 @@ def test_only_this_users_leftovers_are_swept(tmp_path, monkeypatch):
     (tmp_path / "davibemanager-999999998").symlink_to(tmp_path / "target")
     app_mod.runtime_dir()
     assert not dead.exists() and (tmp_path / "target").is_dir()          # a link is no leftover of ours
+
+
+# ---------------------------------------------------------------- nothing sent to a telemetry collector
+
+FAKE_OTEL = {
+    # an OpenTelemetry SDK and OTLP exporters, as a source install may have them, that only write down what was
+    # made of them, and a distribution naming its providers "fake" for OTEL_PYTHON_*_PROVIDER to choose
+    "opentelemetry/sdk/__init__.py": "",
+    "opentelemetry/sdk/_made.py": (
+        "import os\n"
+        "class Made:\n"
+        "    def __init__(self, *a, **k):\n"
+        "        with open(os.environ['FAKE_OTEL_RECORD'], 'a') as f:\n"
+        "            f.write(f'{type(self).__name__} {k.get(\"endpoint\", \"\")}\\n')\n"
+        "    def __getattr__(self, name):\n"
+        "        return lambda *a, **k: None\n"),
+    "opentelemetry/sdk/trace/__init__.py": "from .._made import Made\nclass TracerProvider(Made): pass\n",
+    "opentelemetry/sdk/trace/export/__init__.py": "from ..._made import Made\nclass BatchSpanProcessor(Made): pass\n",
+    "opentelemetry/sdk/metrics/__init__.py": "from .._made import Made\nclass MeterProvider(Made): pass\n",
+    "opentelemetry/sdk/metrics/export/__init__.py":
+        "from ..._made import Made\nclass PeriodicExportingMetricReader(Made): pass\n",
+    "opentelemetry/sdk/_logs/__init__.py": "from .._made import Made\nclass LoggerProvider(Made): pass\n",
+    "opentelemetry/sdk/_logs/export/__init__.py":
+        "from ..._made import Made\nclass BatchLogRecordProcessor(Made): pass\n",
+    "opentelemetry/exporter/__init__.py": "",
+    "opentelemetry/exporter/otlp/__init__.py": "",
+    "opentelemetry/exporter/otlp/proto/__init__.py": "",
+    "opentelemetry/exporter/otlp/proto/http/__init__.py": "",
+    "opentelemetry/exporter/otlp/proto/http/trace_exporter/__init__.py":
+        "from opentelemetry.sdk._made import Made\nclass OTLPSpanExporter(Made): pass\n",
+    "opentelemetry/exporter/otlp/proto/http/metric_exporter/__init__.py":
+        "from opentelemetry.sdk._made import Made\nclass OTLPMetricExporter(Made): pass\n",
+    "opentelemetry/exporter/otlp/proto/http/_log_exporter/__init__.py":
+        "from opentelemetry.sdk._made import Made\nclass OTLPLogExporter(Made): pass\n",
+    "fake_otel-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: fake-otel\nVersion: 1.0\n",
+    "fake_otel-1.0.dist-info/entry_points.txt": (
+        "[opentelemetry_tracer_provider]\nfake = opentelemetry.sdk.trace:TracerProvider\n"
+        "[opentelemetry_meter_provider]\nfake = opentelemetry.sdk.metrics:MeterProvider\n"
+        "[opentelemetry_logger_provider]\nfake = opentelemetry.sdk._logs:LoggerProvider\n"),
+}
+
+
+def _telemetry_switched_on(tmp_path):
+    """A fake SDK and exporters on the path, a collector listening on this computer, and an environment that asks for
+    all of it: FastAPI's auto-configuration to that collector, and each of OpenTelemetry's global providers loaded
+    from the fake SDK. Returns (the fake's folder, the environment, the record of what was made, the collector)."""
+    import socket
+
+    fake = tmp_path / "fake-otel"
+    for name, text in FAKE_OTEL.items():
+        (fake / name).parent.mkdir(parents=True, exist_ok=True)
+        (fake / name).write_text(text)
+    collector = socket.socket()
+    collector.bind(("127.0.0.1", 0))
+    collector.listen(4)
+    collector.setblocking(False)
+    record = tmp_path / "made.txt"
+    env = {"FASTAPI_OTEL_AUTO_CONFIGURE": "true", "FAKE_OTEL_RECORD": str(record),
+           "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{collector.getsockname()[1]}",
+           "OTEL_PYTHON_TRACER_PROVIDER": "fake", "OTEL_PYTHON_METER_PROVIDER": "fake",
+           "OTEL_PYTHON_LOGGER_PROVIDER": "fake"}
+    return fake, env, record, collector
+
+
+def test_that_environment_would_switch_telemetry_on_where_nothing_turns_it_off(tmp_path):
+    """What the next test's app is put through, shown to work: a FastAPI app left as it comes adds OTLP exporters to the
+    collector the environment names (where they're missing, the AppImage's case, its start fails instead), and
+    OpenTelemetry's API loads the provider the environment names."""
+    import subprocess
+    import sys
+    import textwrap
+
+    fake, env, record, collector = _telemetry_switched_on(tmp_path)
+    code = textwrap.dedent(f"""
+        import asyncio, sys
+        sys.path.insert(0, {str(fake)!r})
+        from fastapi import FastAPI
+        from opentelemetry import trace
+
+        async def main():
+            app, queue, said = FastAPI(), asyncio.Queue(), []
+            await queue.put({{"type": "lifespan.startup"}})
+
+            async def send(message):
+                said.append(message["type"])
+                if message["type"].startswith("lifespan.startup."):
+                    await queue.put({{"type": "lifespan.shutdown"}})
+            await app({{"type": "lifespan", "asgi": {{"version": "3.0"}}, "state": {{}}}}, queue.get, send)
+            print(said)
+        asyncio.run(main())
+        print(type(trace.get_tracer_provider()).__module__)
+    """)
+    out = subprocess.run([sys.executable, "-I", "-c", code], env={"PATH": "", **env}, capture_output=True, text=True,
+                         timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert "lifespan.startup.complete" in out.stdout and "opentelemetry.sdk.trace" in out.stdout
+    made = record.read_text().splitlines()
+    for exporter in ("OTLPSpanExporter", "OTLPMetricExporter", "OTLPLogExporter"):
+        assert f"{exporter} {env['OTEL_EXPORTER_OTLP_ENDPOINT']}/v1/" in " ".join(made), made
+    collector.close()
+
+
+@pytest.mark.parametrize("sdk", [True, False], ids=["with the SDK, as from source", "without, as in the AppImage"])
+def test_no_environment_switches_on_telemetry_of_the_apps_own(tmp_path, sdk):
+    """FastAPI's own OpenTelemetry (0.142 on) traces, counts and logs every request, the logs with exception messages
+    and stack traces, and FASTAPI_OTEL_AUTO_CONFIGURE=true has it add OTLP exporters to OTEL_EXPORTER_OTLP_ENDPOINT
+    (where the exporters are missing, as in the AppImage, the app's server didn't start at all); and
+    OTEL_PYTHON_*_PROVIDER have OpenTelemetry's API load a provider for FastAPI and mcp (under the builder) to use.
+    The real app, started with all of that asked for and a collector listening, with the SDK there to do it or not:
+    its server starts and answers, every provider is the API's no-op one (mcp's tracer included, imported as the
+    builder imports it), nothing of the fake SDK is made, and nothing reaches the collector."""
+    from helpers import AppProcess
+
+    fake, env, record, collector = _telemetry_switched_on(tmp_path)
+    prelude = """
+        from davibemanager import engine as engine_mod
+        real_start = engine_mod.Engine.start
+
+        async def start(self):
+            await real_start(self)
+            import mcp.shared._otel as mcp_otel                # as the builder's SDK imports it
+            from opentelemetry import _logs, metrics, trace
+            print("providers", *(type(p).__name__ for p in (trace.get_tracer_provider(), metrics.get_meter_provider(),
+                                                         _logs.get_logger_provider())), type(mcp_otel._tracer).__name__,
+                  flush=True)
+        engine_mod.Engine.start = start
+    """
+    running = AppProcess(tmp_path, prelude=prelude, path=[fake] if sdk else [], env=env)
+    try:
+        assert running.get("/api/state").status_code == 200
+        assert running.get("/api/no-such-thing").status_code == 404
+        assert running.wait_for_line("providers", 10).split() == [
+            "providers", "NoOpTracerProvider", "NoOpMeterProvider", "NoOpLoggerProvider", "NoOpTracer"]
+        running.proc.terminate()
+        assert running.ended_within(20) is not None and running.proc.returncode == 0, "\n".join(running.lines)
+    finally:
+        running.close()
+    assert not record.exists(), record.read_text()
+    try:
+        collector.accept()
+        raise AssertionError("something reached the collector")
+    except BlockingIOError:
+        pass
+    finally:
+        collector.close()

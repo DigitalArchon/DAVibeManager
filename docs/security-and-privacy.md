@@ -619,7 +619,10 @@ works on) directly with each other, through Tor, with no server and no account:
 ## The window
 
 The window talks to the app through a server on this computer that answers only requests carrying a
-key made for this start. The key is never on a command line, where anyone else logged in could read
+key made for this start. Nothing about those requests goes anywhere: the server's own telemetry
+(FastAPI's OpenTelemetry tracing, metrics and logs) is off, and no environment variable
+(`FASTAPI_OTEL_AUTO_CONFIGURE`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_PYTHON_TRACER_PROVIDER` and the
+like) turns it, or any of the app's own, on. The key is never on a command line, where anyone else logged in could read
 it: a browser is opened on a code that works once, for a couple of minutes, and only for you. The
 folders the app runs and listens in are yours alone. A model's reply is shown with its formatting,
 cleaned first: it can't make the window load anything (a picture, an embed) or run script, and its
