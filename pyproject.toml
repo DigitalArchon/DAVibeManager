@@ -63,10 +63,11 @@ dependencies = [
     # pyasn1, which tinfoil and sigstore decode attestation certificates' extensions with: 0.6.5 fixes four
     # denials of service in its decoders (GHSA-2qm8-x737-gmw5, GHSA-fm9c-5rcf-2q5p, GHSA-mm57-4v3p-rchx,
     # GHSA-9m75-vc3g-4x39; Oct 2026). dnspython, under pydantic's email-validator: 2.9.0 fixes one in its
-    # name parser (GHSA-45c3-73f7-pv4m). The AppImage's lock stood on pyasn1 0.6.4; the floors keep a relock
-    # from standing still on either (DA Assistant's, Nov 2026).
+    # name parser (GHSA-45c3-73f7-pv4m), 2.9.2 one in its zone-file parser, a WKS record's service number
+    # left unchecked (GHSA-vvf4-9x63-8xvv, Nov 2026). The AppImage's lock stood on pyasn1 0.6.4; the floors
+    # keep a relock from standing still on either (DA Assistant's, Nov 2026).
     "pyasn1>=0.6.5",
-    "dnspython>=2.9.0",
+    "dnspython>=2.9.2",
     # urllib3, under tinfoil's requests and sigstore's TUF update: 2.8.1 fixes proxy headers sent on
     # through a tunnel's redirect, repeated multi-member gzip, negative chunk sizes and a Brotli
     # loop (GHSA-rhw4-jf8v-p749, GHSA-8qhf-47q9-4g2j, GHSA-3964-798m-7ccq, GHSA-c576-wqhc-7pm8;
