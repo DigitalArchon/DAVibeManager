@@ -235,6 +235,9 @@ class Models:
         self._sealed: dict[str, tuple[tuple, object]] = {}
         self.listing_http = None                      # httpx client override for the keyless listings (tests)
         self._told_chutes: set[str] = set()          # Chutes models whose partial attestation the user was told of
+        # per provider: its sealed enclave's last attestation as the window shows it (Attestation.to_dict: its summary,
+        # and the suite requests to it are sealed with, post-quantum or X25519 only), in memory only
+        self.attested: dict[str, dict] = {}
 
     def _changed(self) -> None:
         self._emit("config_changed")
@@ -522,6 +525,7 @@ class Models:
         what its partial attestation means (privacy.CHUTES_NOTE)."""
         record = att.to_dict() if callable(getattr(att, "to_dict", None)) else {"attestation": str(att)}
         self._log("sealed_attested", provider=prov.name, **{k: v for k, v in record.items() if k != "provider"})
+        self._attested(prov, record)
         if getattr(att, "service", "") == "chutes" and prov.name not in self._told_chutes:
             self._told_chutes.add(prov.name)
             self._emit("toast", level="info", text=(
@@ -533,13 +537,22 @@ class Models:
         release of Tinfoil's router than the newest (still verified; NanoGPT may simply be catching up)."""
         self._log("private_enclave_attested", provider=prov.name, enclave=att.enclave, hardware=att.hardware,
                   release=att.release_tag, digest=att.release_digest, latest=att.latest_release,
-                  latest_checked=att.latest_checked, key_sha256=att.hpke_key_sha256)
+                  latest_checked=att.latest_checked, key_sha256=att.hpke_key_sha256,
+                  sealing=getattr(att, "sealing", ""))
+        self._attested(prov, att.to_dict())
         if att.latest_release and (prov.name, att.release_digest) not in self._told_release:
             self._told_release.add((prov.name, att.release_digest))
             self._emit("toast", level="info", text=(
                 f"Private Mode's enclave runs an older release of Tinfoil's router ({att.release_tag or att.release_digest[:12]}) "
                 f"than the newest ({att.latest_release}). It's verified all the same, so what you send stays sealed; "
                 "NanoGPT may not have updated it yet."))
+
+    def _attested(self, prov: Provider, record: dict) -> None:
+        """A sealed enclave's new attestation, for the window: what it attested, and the suite requests to it are
+        sealed with (Tinfoil's V3 hpke-pq key, ML-KEM-768 with X25519; NanoGPT's relay's X25519 key). The window
+        has it with its next state, which the request this attestation was made for brings."""
+        keep = ("service", "enclave", "summary", "what", "suite", "sealing", "post_quantum", "expires_at")
+        self.attested[prov.name] = {k: record[k] for k in keep if k in record}
 
     async def _private_ids(self, base_url: str) -> list[str]:
         if self.private_lister:

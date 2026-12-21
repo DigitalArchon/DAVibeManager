@@ -853,9 +853,12 @@ function renderMode() {
   const now = S.state.assistant?.privacy;
   const sealed = c.sealed || c.privacy?.kind === "sealed" || now?.kind === "sealed" || /^\s*private\//i.test(S.state.config?.settings?.builder_model || "");
   const partial = sealed && (now?.kind === "sealed" ? now.level === "partial" : c.privacy?.service === "chutes");
-  const text = kind && sealed ? `${kind} · 🔒 Private${partial ? " (partial)" : ""}` : kind;
+  // the assistant's sealed enclave as last attested (Models.attested): the suite its requests go with, and the summary
+  const att = now?.kind === "sealed" ? S.state.assistant?.attested : null;
+  const text = kind && sealed ? `${kind} · 🔒 Private${partial ? " (partial)" : ""}${att?.sealing ? ` · ${suiteWords(att.sealing)}` : ""}` : kind;
   el.textContent = text;
-  el.title = sealed ? (now?.kind === "sealed" && now.note ? now.note : "Sealed end to end: only the attested enclave can read this chat") : "";
+  el.title = sealed ? [now?.kind === "sealed" && now.note ? now.note : "Sealed end to end: only the attested enclave can read this chat",
+    att?.summary].filter(Boolean).join("\n\n") : "";
   el.classList.toggle("hidden", !text);
 }
 
@@ -2160,8 +2163,15 @@ function teeTip(e) {
     + "attested gateway." + TEE_CLEAR;
 }
 
+// the suite a sealed request went with (llm/tinfoil_v3.py): Tinfoil's V3 hpke-pq key, ML-KEM-768 with X25519, or an
+// X25519 key (NanoGPT's relay's)
+const POST_QUANTUM = "mlkem768-x25519";
+const suiteWords = (sealing) => sealing === POST_QUANTUM ? "post-quantum" : "X25519 only";
+
 function privacyMark(e) {
-  if (e.private) return h("span", { class: "chip private", title: "Sealed end to end: only the attested enclave could read it." }, "🔒 sealed");
+  if (e.private) return h("span", { class: "chip private", title: "Sealed end to end: only the attested enclave could read it."
+    + (e.sealing ? `\nSealed with ${e.sealing === POST_QUANTUM ? "ML-KEM-768 with X25519 (post-quantum)" : "X25519 (not post-quantum)"}.` : "") },
+    e.sealing ? `🔒 sealed · ${suiteWords(e.sealing)}` : "🔒 sealed");
   const mark = teeMark(e);
   if (!mark) return null;
   return h("span", { class: `chip${mark[1] ? ` ${mark[1]}` : ""}`, title: mark[2] }, mark[0]);

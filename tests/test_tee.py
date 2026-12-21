@@ -642,8 +642,9 @@ async def test_a_tee_attestation_is_made_again_after_a_sleep(asleep):
 async def test_the_private_enclave_is_attested_again_after_a_sleep(asleep):
     from davibemanager.llm.private_mode import Enclave
     verified = []
-    enclave = Enclave("https://nano-gpt.com/api/v1/private/tinfoil",
-                      verifier=lambda relay, secret: verified.append(1) or object())
+    from types import SimpleNamespace
+    enclave = Enclave("https://nano-gpt.com/api/v1/private/tinfoil",          # one with no deadline of its own
+                      verifier=lambda relay, secret: verified.append(1) or SimpleNamespace(expires_at=None))
     await enclave.current()
     await enclave.current()
     assert len(verified) == 1

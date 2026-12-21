@@ -672,6 +672,12 @@ class Gateway:
             self.on_event({**as_sent(rec, ended), "status": e.status, "error": str(e),
                            "seconds": round(time.monotonic() - started, 2)})
             return refusal_response(e)
+
+        def sealed_with(client) -> dict:
+            # the suite a sealed request went with, for Sandbox activity and the log: post-quantum (Tinfoil's V3 hpke-pq
+            # key) or X25519 (NanoGPT's relay's), its client's last_sealing
+            suite = getattr(client, "last_sealing", None) if private else None
+            return {"sealing": suite} if suite else {}
         if path == "/v1/messages/count_tokens":
             return JSONResponse({"input_tokens": bridge.estimate_tokens(data)})
         if path != "/v1/messages":
@@ -734,7 +740,8 @@ class Gateway:
             # the provider's own count (cached tokens, the bill), as for a streamed reply; none if it gave none
             # (the reply's own figures would be the gateway's estimate)
             self.on_event(_route_held({**as_sent(rec, ended), "seconds": round(time.monotonic() - started, 2),
-                                       **({"usage": openai_usage(stats["usage"])} if stats.get("usage") else {})}))
+                                       **({"usage": openai_usage(stats["usage"])} if stats.get("usage") else {}),
+                                       **sealed_with(client)}))
             self._check_later(check, ended, rec)
             return JSONResponse(reply)
 
@@ -753,7 +760,7 @@ class Gateway:
                     stats["usage"] = openai_usage(stats["usage"])
                 # stopped or cut short, no whole reply: no check is coming, and the event names none (as_sent)
                 self.on_event(_route_held({**as_sent(rec, ended), **stats, "bytes_in": n,
-                                           "seconds": round(time.monotonic() - started, 2)}))
+                                           "seconds": round(time.monotonic() - started, 2), **sealed_with(client)}))
                 self._check_later(check, ended, rec)
         return StreamingResponse(body(), media_type="text/event-stream")
 

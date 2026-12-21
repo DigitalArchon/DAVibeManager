@@ -46,8 +46,9 @@ a limit, the whole of them didn't, and a worker of asyncio.to_thread stuck in on
 the app quit, with no limit. One not done in time is refused, and what it brings later is dropped
 (Nov 2026).
 
-The attestation is redone once it is five minutes old, once more if the enclave says the key
-has changed, and whenever the technician asks (the top bar's "Click to re-check":
+The attestation is redone once it is five minutes old (or sooner, once the deadline the
+attestation itself names has passed: Tinfoil's V3 freshness, `Verified.expires_at`, on the direct
+path), once more if the enclave says the key has changed, and whenever the technician asks (the top bar's "Click to re-check":
 `Enclave.current(fresh=True)`). Its age is read off a clock that runs on while the machine
 sleeps (dcap.since_boot): time.monotonic stops, so a laptop woken after hours took an
 attestation made before it slept for minutes old.
@@ -72,6 +73,7 @@ import secrets
 import threading
 import time
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
@@ -85,6 +87,7 @@ from .capabilities import norm_id
 from .client import StreamAccumulator, capped_lines, is_private_mode, openai_messages, read_lines
 from .dcap import since_boot
 from .secure_http import ACCEPT_ENCODING, ProviderError, loads
+from .tinfoil_v3 import MLKEM768_X25519, SUITE_WORDS, X25519
 
 RELAY_PATH = "/api/v1/private/tinfoil"
 ROUTER_REPO = "tinfoilsh/confidential-model-router"
@@ -211,6 +214,17 @@ class Attestation:
     # Who carried it: "nanogpt-private" (NanoGPT's relay), or "tinfoil" (Tinfoil's own API,
     # llm/tinfoil_direct.py, whose connection is pinned to the attested TLS key)
     service: str = "nanogpt-private"
+    # The suite the key seals with (llm/tinfoil_v3.py): "x25519" (NanoGPT's relay's key), or
+    # "mlkem768-x25519", post-quantum (Tinfoil V3's hpke-pq key, on the direct path)
+    sealing: str = X25519
+    # Until when the attestation vouches for the key, where it says (Tinfoil's V3 freshness
+    # deadline, ISO 8601 in UTC): set only for a V3 attestation, checked on this computer
+    expires_at: str = ""
+
+    @property
+    def suite(self) -> str:
+        """The sealing suite, in words: post-quantum or not."""
+        return SUITE_WORDS.get(self.sealing, self.sealing)
 
     @property
     def what(self) -> str:
@@ -219,28 +233,34 @@ class Attestation:
         if self.service != "tinfoil":
             return ""
         release = self.release_tag or f"release {self.release_digest[:12]}"
-        older = (f" (an older release than the latest, {self.latest_release})" if self.latest_release
-                 else "")
-        return (f"Attested: Tinfoil's router enclave at {self.enclave}, running {ROUTER_REPO} {release}{older}, "
-                f"a Sigstore-attested build of its public source, measured by {self.hardware or 'its hardware'}. "
-                "Your text is sealed on this computer to that enclave's key, over a connection pinned to its "
-                "attested TLS key. Tinfoil sees your account, the model, timing, sizes and cost, never the "
-                "text. That the router hands your request only to attested model enclaves is the router's "
-                "published code, not checked by DA Vibe Manager.")
+        when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(self.verified_at))
+        return (f"Attested: Tinfoil's router enclave at {self.enclave}, running {ROUTER_REPO} {release}, built "
+                "from its public source by its release workflow (the build's Sigstore record), measured by "
+                f"{self.hardware or 'its hardware'}: Tinfoil's V3 attestation, checked on this computer ({when} "
+                f"UTC). Your text is sealed on this computer to that enclave's key, {self.suite}, over a "
+                "connection pinned to its attested TLS key. Tinfoil sees your account, the model, timing, sizes "
+                "and cost, never the text. That the router hands your request only to attested model enclaves "
+                "is the router's published code, not checked by this app.")
 
     @property
     def summary(self) -> str:
         release = self.release_tag or f"release {self.release_digest[:12]}"
+        if self.expires_at:
+            until = self.expires_at.replace("T", " ")[:16]
+            return (f"{self.enclave} runs {ROUTER_REPO} {release}, measured by {self.hardware}: Tinfoil's V3 "
+                    f"attestation, checked on this computer, holds until {until} UTC; sealed with {self.suite}")
         if self.latest_release:
             currency = f"older than the latest ({self.latest_release})"
         elif self.latest_checked:
             currency = "latest release"
         else:
             currency = "latest release couldn't be checked"
-        return f"{self.enclave} runs {ROUTER_REPO} {release} ({currency}), measured by {self.hardware}"
+        return (f"{self.enclave} runs {ROUTER_REPO} {release} ({currency}), measured by {self.hardware}; "
+                f"sealed with {self.suite}")
 
     def to_dict(self) -> dict:
-        return {**asdict(self), "summary": self.summary, "what": self.what}
+        return {**asdict(self), "summary": self.summary, "what": self.what, "suite": self.suite,
+                "post_quantum": self.sealing == MLKEM768_X25519}
 
 
 @dataclass(frozen=True)
@@ -251,6 +271,11 @@ class Verified:
     # The sha256 of the enclave's TLS key (its SubjectPublicKeyInfo, DER, in lowercase hex), as the
     # attestation binds it: what a direct connection pins to (llm/tinfoil_direct.py TlsPin)
     tls_public_key: str = ""
+    # The suite the key seals with (llm/tinfoil_v3.py): NanoGPT's relay's key is X25519
+    sealing: str = X25519
+    # When the attestation stops vouching for the key, where it says (Tinfoil V3's freshness
+    # deadline): reused no later, however recent (`Enclave.current`)
+    expires_at: datetime | None = None
 
 
 def _hardware(document: dict) -> str:
@@ -264,9 +289,10 @@ def _hardware(document: dict) -> str:
 
 def tinfoil_verify(relay: str, cache_secret: str, *, base_url: str | None = None, enclave: str = "",
                    service: str = "nanogpt-private") -> Verified:
-    """Attest Tinfoil's router from the attestation bundle `relay` serves: NanoGPT's relay, or
-    Tinfoil's own bundle service (llm/tinfoil_direct.py: `base_url` its API, `enclave` the host whose
-    bundle to ask for, `service` "tinfoil"). Never a router looked up by the SDK (its
+    """Attest Tinfoil's router from the attestation bundle `relay` serves: NanoGPT's relay, with
+    tinfoil 0.15.0 (Tinfoil's own API is attested with its V3 document instead, by tinfoil 0.16.1 in a
+    process of its own: tinfoil_direct.v3_verify; `base_url`, `enclave` and `service` are for a bundle
+    service of Tinfoil's, which nothing asks any more). Never a router looked up by the SDK (its
     get_router_address fetches with plain urllib, outside the guard): a bundle names its enclave.
     Blocking network I/O: run in a thread. The SDK's own fetches (the release and its Sigstore
     bundle, AMD's and Intel's collateral) follow no redirect off https, nor one from the internet
@@ -353,8 +379,11 @@ class Enclave:
     """The attested enclave one provider seals to; re-attests when stale or rotated."""
 
     def __init__(self, relay: str, verifier: Verifier = tinfoil_verify,
-                 clock: Callable[[], float] = since_boot, on_attested: Callable[[Attestation], None] | None = None):
+                 clock: Callable[[], float] = since_boot, on_attested: Callable[[Attestation], None] | None = None,
+                 wall: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.relay = relay
+        # The time of day, for a deadline the attestation itself names (`Verified.expires_at`)
+        self._wall = wall
         # Told each new attestation, for an app's log (and an older release, for the user: DA Vibe Manager's)
         self._on_attested = on_attested
         # Ours, not NanoGPT's: see the module docstring. In memory only.
@@ -375,11 +404,14 @@ class Enclave:
         return self._verified.attestation if self._verified else None
 
     async def current(self, fresh: bool = False) -> Verified:
-        """The enclave as attested: now, when the last attestation is MAX_AGE_SECONDS old or
-        `fresh` asks for one (Re-check, which until Nov 2026 showed the kept one again for five
-        minutes, having checked nothing). One that fails leaves none kept."""
+        """The enclave as attested: now, when the last attestation is MAX_AGE_SECONDS old, or past
+        the deadline it names itself (`Verified.expires_at`), or `fresh` asks for one (Re-check,
+        which until Nov 2026 showed the kept one again for five minutes, having checked nothing).
+        One that fails leaves none kept."""
         async with self._lock:
             kept = self._verified is not None and 0 <= self._clock() - self._at < MAX_AGE_SECONDS
+            if kept and self._verified.expires_at is not None:
+                kept = self._wall() < self._verified.expires_at
             if fresh or not kept:
                 self._verified = None
                 try:
@@ -569,6 +601,7 @@ class PrivateModeClient:
         self._transport_factory = transport_factory
         self._plain = plain_http
         self.last_usage: dict | None = None     # the last `complete`'s
+        self.last_sealing: str | None = None    # the suite the last request was sealed with, for the call log
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"}
@@ -645,6 +678,7 @@ class PrivateModeClient:
         for attempt in (0, 1):
             started = False
             verified = await self.enclave.current()  # attested before anything, even the charge
+            self.last_sealing = verified.sealing
             # Loaded already, by the verifier on its thread (tinfoil imports ehbp): nothing of
             # the SDK is imported on the event loop.
             from ehbp import EHBPError, KeyConfigMismatchError, UnexpectedRedirectError

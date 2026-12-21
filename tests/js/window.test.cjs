@@ -196,3 +196,20 @@ test("a turn that failed says why once, as its error, not again as a reply to co
   assert.match(text, /Half an answer/);         // what it did write, beside an error that isn't it, stays
   assert.equal([...page.d.querySelectorAll("#chat button")].filter((b) => b.textContent === "Copy").length, 1);
 }));
+
+test("a sealed request says the suite it went with, and a sealed chat the suite its assistant's requests go with", { skip }, () => withPage(async (page) => {
+  // Sandbox activity's mark of one request (gateway and engine events carry the suite: llm/tinfoil_v3.py)
+  const mark = (e) => page.run(`(() => { const m = privacyMark(${JSON.stringify(e)}); return [m.textContent, m.title]; })()`);
+  assert.deepEqual(mark({ private: true, sealing: "mlkem768-x25519" })[0], "🔒 sealed · post-quantum");
+  assert.match(mark({ private: true, sealing: "mlkem768-x25519" })[1], /ML-KEM-768 with X25519 \(post-quantum\)/);
+  assert.deepEqual(mark({ private: true, sealing: "x25519" })[0], "🔒 sealed · X25519 only");
+  assert.deepEqual(mark({ private: true })[0], "🔒 sealed");                           // a record from before
+  // the chat's label: its assistant's enclave as last attested (Models.attested)
+  const sealed = { kind: "sealed", level: "highest", note: "Sealed end to end." };
+  await page.event({ type: "state", state: { ...STATE, conversation: { ...STATE.conversation, mode: "app", app_name: "gThumb" },
+    assistant: { ...STATE.assistant, privacy: sealed, attested: { sealing: "mlkem768-x25519",
+      summary: "inference.tinfoil.sh runs tinfoilsh/confidential-model-router v0.0.193: Tinfoil's V3 attestation" } } } });
+  const mode = page.d.querySelector("#mode");
+  assert.match(mode.textContent, /🔒 Private · post-quantum$/);
+  assert.match(mode.title, /^Sealed end to end\.\n\ninference\.tinfoil\.sh runs/);
+}));

@@ -178,6 +178,23 @@ async def test_requests_for_a_private_model_are_sealed_never_forwarded(private_g
     assert log[-1]["usage"] == {"input": 120, "output": 7, "cache_read": 0, "cache_write": 0}   # what the chat's cost counts
 
 
+@pytest.mark.parametrize("suite", ["mlkem768-x25519", "x25519", None])
+async def test_a_sealed_requests_record_names_the_suite_it_went_with(private_gw, suite):
+    """Sandbox activity and the log say what a sealed request was sealed with: ML-KEM-768 with X25519 (Tinfoil's V3
+    hpke-pq key) or X25519 (NanoGPT's relay's), its client's last_sealing; a client that names none, nothing."""
+    g, fake, _, log = private_gw
+    if suite:
+        fake.last_sealing = suite
+    async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=str(g.model_socket)), base_url="http://gw") as c:
+        for stream in (True, False):
+            r = await c.post("/v1/messages", headers={"authorization": f"Bearer {g.token}"},
+                             json={"model": "private/glm-5-3", "stream": stream, "max_tokens": 50,
+                                   "messages": [{"role": "user", "content": "hi"}]})
+            assert r.status_code == 200
+    done = [e for e in log if e.get("kind") == "model" and e.get("status") == 200]
+    assert len(done) == 2 and all(e.get("sealing") == suite for e in done)
+
+
 async def test_private_models_are_asked_for_the_chosen_reasoning_never_none(private_gw):
     g, fake, _, _ = private_gw
     async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=str(g.model_socket)), base_url="http://gw") as c:

@@ -526,6 +526,9 @@ class Engine:
             prov, model, small, tier = self.models.builder_target()
             out = {"provider": prov.name, "model": model, "small_model": small, "tier": tier,
                    "privacy": self.models.privacy(prov, model).to_dict()}
+            if prov.name in self.models.attested:
+                # its sealed enclave as last attested: the summary, and the suite its requests are sealed with
+                out["attested"] = self.models.attested[prov.name]
         except KeyHeldBack as e:
             # stored but not sent: the window says why and the way out, never the first run's "paste your key"
             out = {"error": str(e), "key_held": True}
@@ -1843,7 +1846,8 @@ class Engine:
             self._network_event({**row, "status": 502, "error": shown_error(e)[:300],
                                  "seconds": round(time.monotonic() - started, 2)})
             raise UserError(f"The reviewer couldn't be asked: {shown_error(e)}") from e
-        row.update(status=200, seconds=round(time.monotonic() - started, 2))
+        row.update(status=200, seconds=round(time.monotonic() - started, 2),
+                   **({"sealing": client.last_sealing} if getattr(client, "last_sealing", None) else {}))
         self._check_reply(check, client, row)
         self._network_event(row)
         return {"model": model, "tier": tier, "text": text.strip(), **self._parse_review(text)}
@@ -2531,7 +2535,7 @@ class Engine:
         route = self.models.route(prov, model)     # a host the user chose for it: paid per use, as the gateway counts it
         ev = {"kind": "vision", "model": model, "status": 200, "seconds": round(time.monotonic() - started, 2),
               **({"usage": openai_usage(usage)} if usage else {}), **({"route": routes_mod.describe(route)} if route else {}),
-              **private}
+              **private, **({"sealing": client.last_sealing} if getattr(client, "last_sealing", None) else {})}
         if route and ev.get("usage", {}).get("cost") is not None:
             ev["route_held"] = ev["usage"]["cost"] > 0
         self._check_reply(check, client, ev)
