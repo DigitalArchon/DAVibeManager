@@ -89,7 +89,10 @@ over plain `http://` to another machine is asked about too, and No saves nothing
 address, whichever button added it: a Tinfoil address typed by hand is Tinfoil's.
 
 - **Tinfoil**: every model is end-to-end encrypted, sealed on this computer to Tinfoil's attested
-  router, straight to Tinfoil (highest privacy). Its key goes to inference.tinfoil.sh alone.
+  router, straight to Tinfoil (highest privacy), post-quantum where your computer can (the chat's
+  label and Sandbox activity say "post-quantum", or "X25519 only"). Its attestation, Tinfoil's V3
+  format, is checked on this computer, and nothing but inference.tinfoil.sh is contacted for it.
+  Its key goes to inference.tinfoil.sh alone.
 - **Chutes**: every model Chutes lists. Its `-TEE` models are always end-to-end encrypted to an
   attested Chutes instance, with partial privacy: the program that holds the key is Chutes' own
   signed library, not measured. Its other models aren't private: Chutes reads them. Its key goes to
@@ -668,6 +671,7 @@ sudo apt install podman python3-venv python3-gi gir1.2-webkit2-4.1 gir1.2-ayatan
 git clone https://github.com/DigitalArchon/DAVibeManager.git && cd DAVibeManager
 python3 -m venv --system-site-packages .venv   # system-site-packages gives access to GTK/WebKit
 .venv/bin/pip install -e ".[dev]"
+.venv/bin/python tools/install_tinfoil_v3.py     # Tinfoil's V3 verifier, for a Tinfoil provider
 .venv/bin/davibemanager            # --hidden starts it in the tray, --browser in your web browser
 ```
 

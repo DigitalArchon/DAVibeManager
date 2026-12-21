@@ -111,22 +111,37 @@ their own, below.
 Tinfoil and Chutes are recognised from their addresses, however they were added (a Tinfoil host is
 taken as Tinfoil's even if set to speak plain OpenAI: when in doubt, sealed); what goes to each is below.
 
-### Tinfoil (inference.tinfoil.sh, atc.tinfoil.sh): preliminary
+### Tinfoil (inference.tinfoil.sh): preliminary
 
 With **Add Tinfoil**, or any provider at a Tinfoil address, every model goes straight to Tinfoil's own
 API, with no relay in between, sealed on this computer:
 
-- **Attestation** (before the first request, and again once the last is old): the bundle Tinfoil's
-  attestation service (atc.tinfoil.sh) serves for this host, with no key, checked by Tinfoil's own
-  software as for a private model (Sigstore's trust root and Tinfoil's release through its GitHub
-  proxy, [below](#tinfoil-sigstore-and-github-private-models)); it must name the host the key goes
-  to, or nothing is attested and nothing sent. The router enclave's TLS key, which the attestation
-  binds, is **pinned**: each request's connection is checked against it as the handshake completes,
-  before any of the request leaves (behind a proxy too), and a mismatch sends nothing.
+- **Attestation** (before the first request, and again once the last is five minutes old, sooner
+  once the document's own deadline has passed): Tinfoil's V3 attestation, checked on this computer.
+  The router's attestation document comes from the provider's own host
+  (`/.well-known/tinfoil-attestation`, for a random number made for it), with no key: https only, no
+  redirect followed, 4 MB and a minute at most. Tinfoil's own verifier (tinfoil 0.16.1, pinned by
+  its hash, in a folder of its own and run as a program of its own, with none of this app's
+  environment, 30 seconds at most) checks it: bound to that number, the hardware's report (AMD
+  SEV-SNP or Intel TDX) signed by its maker, the router's release built from its public source by
+  its release workflow (Sigstore's record, `tinfoilsh/confidential-model-router`), and the keys
+  requests are sealed to, and the TLS key, bound by the report. What it says is checked again before
+  it is used. The document carries the certificates and records this needs, so nothing else is
+  contacted for it: not Tinfoil's attestation service or mirrors, not GitHub, AMD or Intel, and no
+  "latest release" is looked up. Without the verifier (a source install that hasn't run
+  `tools/install_tinfoil_v3.py`) nothing is sent, and nothing falls back to the older attestation.
+  The router enclave's TLS key, which the attestation binds, is **pinned**: each request's
+  connection is checked against it as the handshake completes, before any of the request leaves
+  (behind a proxy too), and a mismatch sends nothing.
 - **The model list**: `GET /v1/models`, without the key: the chat models, their prices, context
   windows and reasoning levels. The only unsealed request to the host.
-- **Each request**: sealed to the attested router's key (EHBP), with your Tinfoil key in its header
-  and nothing else of yours in the clear. Only a sealed reply counts; a stream must end as one does.
+- **Each request**: sealed to the attested router's key (EHBP), **post-quantum** (ML-KEM-768 with
+  X25519) to the document's post-quantum key, or to its X25519 key only where this computer's
+  cryptography library has no ML-KEM; a post-quantum key that fails its check is refused, never
+  passed over. The chat's label ("🔒 Private · post-quantum") and each request in **☰ → Sandbox
+  activity** ("🔒 sealed · post-quantum") say which. Your Tinfoil key goes in its header, and
+  nothing else of yours in the clear. Only a sealed reply counts; one whose first sealed piece
+  doesn't open is refused before anything of it is used, and a stream must end as one does.
   The prompt cache's key is made on this computer, sealed with each request, kept in memory only,
   one per provider.
 
@@ -190,7 +205,7 @@ publishes there. Nothing of yours goes, and no key.
 
 When a private model's enclave is attested (before its first request, and before a request once
 that attestation is five minutes old), Tinfoil's own software checks the attestation that comes
-through NanoGPT's relay. For that it fetches Sigstore's public trust root (tuf-repo-cdn.sigstore.dev),
+through NanoGPT's relay (a provider of Tinfoil's own, above, contacts none of these). For that it fetches Sigstore's public trust root (tuf-repo-cdn.sigstore.dev),
 Tinfoil's latest router release, and for an Intel TDX enclave its published hardware measurements,
 from Tinfoil's proxy of GitHub (github-proxy.tinfoil.sh), and, where the attestation doesn't carry
 it, AMD's certificate for the processor through Tinfoil's proxy (kds-proxy.tinfoil.sh). These are
@@ -387,7 +402,11 @@ encrypted:
   latest (it is still verified).
 - **Sealed on this computer.** Each request is sealed to the key that attestation proved only the
   enclave holds, and the reply comes back sealed the same way. NanoGPT relays what it can't read:
-  it sees your account, the model, when, how much and what it costs.
+  it sees your account, the model, when, how much and what it costs. The relay's key is X25519, not
+  post-quantum: its attestation (the older format, the only one NanoGPT's relay serves) offers no
+  other. This moves to Tinfoil's V3 attestation when NanoGPT's relay does. The chat's label ("·
+  X25519 only") and each request in Sandbox activity say so. A reply whose first sealed piece
+  doesn't open is refused before anything of it is used.
 - **Sealed, or not at all.** A private model is never sent anything any other way: a reply that
   isn't sealed, or that doesn't come back through Private Mode, is refused, and nothing falls back
   to a plain request. A model NanoGPT no longer offers is refused before anything is sent.
