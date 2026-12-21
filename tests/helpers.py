@@ -82,10 +82,11 @@ class AppProcess:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
+        from conftest import short_dir
+
         home = tmp_path / "home"
         (tmp_path / "empty-bin").mkdir(exist_ok=True)
-        runtime = tmp_path / "runtime"
-        runtime.mkdir(mode=0o700, exist_ok=True)
+        runtime = short_dir()                   # the gateway's sockets are made in it: a short path (at most 107 bytes)
         base = {"HOME": str(home), "PATH": str(tmp_path / "empty-bin"), "LC_ALL": "C.UTF-8",
                 "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring", "XDG_RUNTIME_DIR": str(runtime)}
         for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):

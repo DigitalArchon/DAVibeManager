@@ -425,8 +425,11 @@ class Gateway:
         import uvicorn
         config = uvicorn.Config(self.model_app(), log_level="warning", lifespan="off", access_log=False,
                                 timeout_keep_alive=75)
+        # Its serve() leaves the signals to the app's own quit (app.stop_on_signals, the window's handlers): uvicorn
+        # takes SIGINT and SIGTERM only when it serves on the main thread (Server.capture_signals), and this runs on
+        # the engine's loop, the app's server's thread. (Until Dec 2026 a line here set install_signal_handlers,
+        # which uvicorn hasn't had since 0.29.)
         server = uvicorn.Server(config)
-        server.install_signal_handlers = lambda: None   # the app's own server handles signals
         self._uvicorn = server
         self._uvicorn_task = asyncio.create_task(server.serve(sockets=[unix_listener(self.model_socket)]))
         for _ in range(200):

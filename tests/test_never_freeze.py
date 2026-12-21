@@ -190,6 +190,63 @@ def test_quitting_ends_the_app_whatever_is_still_at_work():
     assert out.returncode == 3 and "exit handlers ran" in out.stdout, out.stderr
 
 
+@pytest.mark.parametrize("how", ["SIGTERM", "SIGINT", "Quit"])
+def test_with_the_gateway_serving_the_app_still_ends_promptly_on_a_signal_or_quit(tmp_path, how):
+    """The gateway serves the sandbox's model requests with a uvicorn server of its own, besides the app's. uvicorn
+    takes SIGINT and SIGTERM from whoever had them while it serves, if it serves on the main thread; the line that
+    was to stop it (install_signal_handlers) had done nothing since uvicorn 0.29. It serves on the engine's loop,
+    the app's server's thread, so the signals stay the app's (stop_on_signals, in the browser): the real app, with
+    the gateway started as a sandbox's start starts it and answering on its socket, ends within seconds of either
+    signal, or of Quit, and its exit handlers run."""
+    import os
+    import signal
+    import socket
+
+    from helpers import AppProcess
+
+    prelude = """
+        import atexit, signal, threading
+        from davibemanager import engine as engine_mod
+        from davibemanager.gateway import Gateway
+        atexit.register(lambda: print("exit handlers ran", flush=True))
+        real_start = engine_mod.Engine.start
+
+        async def start(self):
+            await real_start(self)
+            self.gateway = Gateway(self._gateway_dir(), self._builder_upstream)     # as _start_container makes it
+            await self.gateway.start()
+            print("gateway", self.gateway._uvicorn.started, self.gateway.model_socket,
+                  threading.current_thread() is threading.main_thread(), flush=True)
+
+            def handler():                      # SIGTERM's, once the app has set its own (after its server started)
+                while signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, None):
+                    threading.Event().wait(0.05)
+                print("handler", getattr(signal.getsignal(signal.SIGTERM), "__qualname__", "?"), flush=True)
+            threading.Thread(target=handler, daemon=True).start()
+        engine_mod.Engine.start = start
+    """
+    running = AppProcess(tmp_path, prelude=prelude)
+    try:
+        _, started, sock, on_main = running.wait_for_line("gateway ", 20).split()
+        assert started == "True" and on_main == "False"
+        assert running.wait_for_line("handler ", 10) == "handler stop_on_signals.<locals>.stop"
+        with socket.socket(socket.AF_UNIX) as s:                         # its server answers
+            s.settimeout(5)
+            s.connect(sock)
+            s.sendall(b"GET /v1/models HTTP/1.1\r\nHost: gateway\r\nConnection: close\r\n\r\n")
+            assert s.recv(16).startswith(b"HTTP/1.1 ")
+        if how == "Quit":
+            assert running.post("/api/quit").status_code == 200
+        else:
+            os.kill(running.proc.pid, getattr(signal, how))
+        took = running.ended_within(15)
+        assert took is not None and took < 8, f"{how}: still running; it printed:\n" + "\n".join(running.lines)
+        assert running.proc.returncode == 0 and "exit handlers ran" in running.lines
+        assert not os.path.exists(sock)                                   # the gateway stopped with it
+    finally:
+        running.close()
+
+
 def test_a_start_that_doesnt_finish_ends_the_app_saying_so(monkeypatch, tmp_path):
     """app.main waited for its server to start for as long as it took, before the window, with the single-instance
     name taken: every start after a hung one only said the app was running already."""
