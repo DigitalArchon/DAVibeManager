@@ -37,5 +37,9 @@ if [ -z "${DVM_TOR:-}" ]; then
     export DVM_TOR="$HERE/usr/lib/tor/tor"
     DVM_APPRUN_SET="${DVM_APPRUN_SET:+$DVM_APPRUN_SET }DVM_TOR"
 fi
+# Tinfoil's V3 verifier, tinfoil 0.16.1 alone in a folder of its own: always the AppImage's own
+# (llm/tinfoil_direct.py verifier_folder, llm/tinfoil_v3.py).
+export DAVIBEMANAGER_TINFOIL_V3="$HERE/usr/lib/tinfoil-v3"
+DVM_APPRUN_SET="${DVM_APPRUN_SET:+$DVM_APPRUN_SET }DAVIBEMANAGER_TINFOIL_V3"
 export DVM_APPRUN_SET
 exec "$HERE/usr/python/bin/python3" -I -m davibemanager "$@"

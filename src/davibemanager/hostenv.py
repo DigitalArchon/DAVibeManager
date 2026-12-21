@@ -24,7 +24,7 @@ APPRUN_CA_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/c
                      "/etc/ssl/ca-bundle.pem", "/etc/pki/tls/cert.pem", "/etc/ssl/cert.pem")
 CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
 # what AppRun may name as set by it: the CA variables, and the tor in the AppImage's mount
-APPRUN_VARS = (*CA_VARS, "DVM_TOR")
+APPRUN_VARS = (*CA_VARS, "DVM_TOR", "DAVIBEMANAGER_TINFOIL_V3")
 # variables DA Vibe Manager changed for itself, with their values before (None: they weren't set)
 ORIGINAL: dict[str, str | None] = {}
 

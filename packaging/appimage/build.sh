@@ -170,6 +170,59 @@ PY
 PY="$W/AppDir/usr/python/bin/python3"
 "$PY" -m pip install -q --no-compile --no-deps --require-hashes --only-binary :all: -r "$W/binary.lock"
 "$PY" -m pip install -q --no-compile --no-deps "$W/wheels"/*.whl
+# Tinfoil's V3 verifier: tinfoil 0.16.1 alone, by hash, in a folder of its own (it can't share a
+# process with the tinfoil 0.15.0 NanoGPT's relay needs), run in a process of its own on the app's
+# packages (llm/tinfoil_v3.py); AppRun names it (DAVIBEMANAGER_TINFOIL_V3). Its requirements are the
+# app's own packages: each must be installed at a version it accepts. (DA Toolkit's ccf2f9a.)
+TINFOIL_V3="$W/AppDir/usr/lib/tinfoil-v3"
+"$PY" -m pip install -q --no-compile --no-deps --require-hashes --only-binary :all: --target "$TINFOIL_V3" \
+    -r "$P/tinfoil-v3.lock"
+"$V/python" - "$TINFOIL_V3" "$W"/AppDir/usr/python/lib/python3.*/site-packages <<'TINFOIL_V3'
+import importlib.metadata as md
+import sys
+from pathlib import Path
+
+from packaging.requirements import Requirement
+
+folder, site = Path(sys.argv[1]), sys.argv[2]
+held = sorted(p.name for p in folder.iterdir())
+if held != ["tinfoil", "tinfoil-0.16.1.dist-info"]:
+    sys.exit(f"the V3 verifier's folder holds {held}, not tinfoil 0.16.1 alone")
+have = {d.metadata["Name"].lower().replace("_", "-"): d.version for d in md.distributions(path=[site])}
+(dist,) = md.distributions(path=[str(folder)])
+for text in dist.requires or []:
+    wanted = Requirement(text)
+    if wanted.marker and not wanted.marker.evaluate({"extra": ""}):
+        continue
+    name = wanted.name.lower().replace("_", "-")
+    if name not in have or not wanted.specifier.contains(have[name], prereleases=True):
+        sys.exit(f"tinfoil 0.16.1 needs {wanted}; the app ships {name} {have.get(name)}")
+print("tinfoil 0.16.1 alone, its requirements the app's")
+TINFOIL_V3
+# It runs as the app runs it, from the image's own folder and Python, and verifies the recorded
+# document as of when it was received; its post-quantum key loads with the bundled cryptography;
+# and the relay's SDK is still tinfoil 0.15.0. (-B, and the runner's process writes no bytecode
+# either: __pycache__ is cleared below, before the image's own is compiled.)
+"$PY" -I -B - "$TINFOIL_V3" "$W/src/tests/data/tinfoil" <<'V3CHECK'
+import datetime as dt
+import importlib.metadata as md
+import json
+import sys
+from pathlib import Path
+
+from davibemanager.llm import tinfoil_v3
+
+folder, data = Path(sys.argv[1]), Path(sys.argv[2])
+record = json.loads((data / "v3_capture.json").read_text(encoding="utf-8"))
+facts = tinfoil_v3.verify((data / "v3_document.json").read_bytes(), bytes.fromhex(record["nonce"]), folder,
+                          at=dt.datetime.fromisoformat(record["received_at"]))
+key, suite = tinfoil_v3.sealing_key(facts)
+if suite != tinfoil_v3.MLKEM768_X25519:
+    sys.exit(f"the recorded document's key seals with {suite}, not post-quantum")
+if md.version("tinfoil") != "0.15.0":
+    sys.exit(f"the app's own tinfoil is {md.version('tinfoil')}, not the relay's 0.15.0")
+print(f"V3 verifier: {facts.code_tag} on {facts.hardware}, sealed {suite}")
+V3CHECK
 # The console scripts pip wrote (davibemanager, uvicorn, httpx, keyring, ...) start
 # #!/work/AppDir/usr/python/bin/python3, which is nowhere but in this container: on a user's machine
 # they would run nothing, and they carry the build path. The app runs none of them (AppRun starts
@@ -227,7 +280,7 @@ find "$W/AppDir" -name __pycache__ -type d -prune -exec rm -rf {} +
 # this container, so the image depended on the bytes of a zip that is in none of its files.
 # records.py drops the lines of files that are gone and gives a changed file the hash and size it
 # has, leaving every other line as it was: RECORD says what is in the image. (DA Toolkit's 266a002.)
-"$W/buildpy/bin/python3" "$P/records.py" "$W"/AppDir/usr/python/lib/python3.*/site-packages
+"$W/buildpy/bin/python3" "$P/records.py" "$W"/AppDir/usr/python/lib/python3.*/site-packages "$TINFOIL_V3"
 # Bytecode that stores the source's hash where its date would go, unchecked: Python loads it without
 # looking at the source again, which on a read-only mount nobody can change, and it comes out the same
 # from every build. -s/-p name each source as it is inside the image (/usr/python/lib/...), not as it is
@@ -235,7 +288,7 @@ find "$W/AppDir" -name __pycache__ -type d -prune -exec rm -rf {} +
 # running compileall writes the modules it imports itself first, dated, and compileall takes those for
 # done. (DA Assistant's build, 8cfe093, Nov 2026.)
 "$PY" -B -m compileall -q -j1 --invalidation-mode unchecked-hash -s "$W/AppDir" -p / \
-    "$W/AppDir/usr/python/lib" >/dev/null
+    "$W/AppDir/usr/python/lib" "$TINFOIL_V3" >/dev/null
 
 # Tor, for syncing the user's apps between their computers: tor from the Tor Project's own Ubuntu
 # 22.04 package and exactly the libraries it loads (sync/tor.py BUNDLED_LIBRARIES: every one but

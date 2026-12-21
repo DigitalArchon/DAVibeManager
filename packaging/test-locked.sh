@@ -93,6 +93,11 @@ tar -xzf "$CACHE/python.tar.gz" -C "$WORK/pip-python" --strip-components=1 --no-
 echo "Testing $(basename "$APPIMAGE"): davibemanager $("$PY" -I -c 'import davibemanager; print(davibemanager.__version__)')," \
      "$("$PY" -I -c 'import platform; print("Python", platform.python_version())') and the packages in the image," \
      "with the tests of $(git rev-parse --short HEAD)$([ -z "$(git status --porcelain --untracked-files=no)" ] || echo " and its uncommitted changes")."
+# Tinfoil's V3 verifier, as AppRun names it: the tests that verify a recorded document run on the
+# image's own folder and Python (tests/test_tinfoil_v3.py).
+if [ -d "$WORK/squashfs-root/usr/lib/tinfoil-v3" ]; then
+    export DAVIBEMANAGER_TINFOIL_V3="$WORK/squashfs-root/usr/lib/tinfoil-v3"
+fi
 # The test tools' folder is appended to the path, where PYTHONPATH would put it first.
 # -B: no bytecode is left in tests/; no:cacheprovider: nor a .pytest_cache.
 RUN='import sys; sys.path.append(sys.argv.pop(1)); import pytest; sys.exit(pytest.main(sys.argv[1:]))'

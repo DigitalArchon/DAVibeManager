@@ -41,10 +41,11 @@ def _apprun_says(tmp_path, env: dict) -> dict:
     """What AppRun exports, run up to its exec in `env` (the bundles it looks for as they are here)."""
     text = APPRUN.read_text()
     head = text[:text.index('exec "$HERE/usr/python/bin/python3"')]
-    out = subprocess.run(["sh", "-c", head + 'printf "%s|%s|%s|%s" "$SSL_CERT_FILE" "$REQUESTS_CA_BUNDLE" "$DVM_TOR" '
-                          '"$DVM_APPRUN_SET"\n', str(tmp_path / "AppRun")],
+    out = subprocess.run(["sh", "-c", head + 'printf "%s|%s|%s|%s|%s" "$SSL_CERT_FILE" "$REQUESTS_CA_BUNDLE" "$DVM_TOR" '
+                          '"$DVM_APPRUN_SET" "$DAVIBEMANAGER_TINFOIL_V3"\n', str(tmp_path / "AppRun")],
                          env={"PATH": os.environ.get("PATH", ""), **env}, capture_output=True, text=True, check=True).stdout
-    return dict(zip(("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "DVM_TOR", "DVM_APPRUN_SET"), out.split("|")))
+    return dict(zip(("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "DVM_TOR", "DVM_APPRUN_SET", "DAVIBEMANAGER_TINFOIL_V3"),
+                    out.split("|")))
 
 
 def test_apprun_names_exactly_what_it_set(tmp_path):
@@ -55,12 +56,15 @@ def test_apprun_names_exactly_what_it_set(tmp_path):
     said = _apprun_says(tmp_path, {})
     assert said["SSL_CERT_FILE"] in hostenv.APPRUN_CA_BUNDLES and said["REQUESTS_CA_BUNDLE"] == said["SSL_CERT_FILE"]
     assert said["DVM_TOR"].endswith("/usr/lib/tor/tor")
-    assert said["DVM_APPRUN_SET"].split() == ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "DVM_TOR"]
-    # the user's own settings are left as they are, and not named
-    said = _apprun_says(tmp_path, {"SSL_CERT_FILE": "/home/x/corp.pem", "DVM_TOR": "/usr/bin/tor"})
+    assert said["DVM_APPRUN_SET"].split() == ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "DVM_TOR", "DAVIBEMANAGER_TINFOIL_V3"]
+    assert said["DAVIBEMANAGER_TINFOIL_V3"].endswith("/usr/lib/tinfoil-v3")
+    # the user's own settings are left as they are, and not named; the V3 verifier's folder is always the AppImage's
+    said = _apprun_says(tmp_path, {"SSL_CERT_FILE": "/home/x/corp.pem", "DVM_TOR": "/usr/bin/tor",
+                                   "DAVIBEMANAGER_TINFOIL_V3": "/somewhere/else"})
     assert (said["SSL_CERT_FILE"], said["REQUESTS_CA_BUNDLE"], said["DVM_TOR"]) == ("/home/x/corp.pem", "/home/x/corp.pem",
                                                                                     "/usr/bin/tor")
-    assert said["DVM_APPRUN_SET"] == "REQUESTS_CA_BUNDLE"
+    assert said["DAVIBEMANAGER_TINFOIL_V3"].endswith("/usr/lib/tinfoil-v3")
+    assert said["DVM_APPRUN_SET"] == "REQUESTS_CA_BUNDLE DAVIBEMANAGER_TINFOIL_V3"
 
 
 def test_what_apprun_set_stays_out_of_child_programs(appimage):

@@ -489,3 +489,34 @@ def test_the_checker_reads_the_pins_it_checks():
     assert 'index "$WORK/tor.InRelease" main/source/Sources.gz' in check
     for name in ("tor_$TOR_PACKAGE.dsc", "tor_$TOR_PACKAGE.diff.gz", "tor_$TOR_VERSION.orig.tar.gz"):
         assert name in check, name
+
+
+def test_the_v3_verifier_ships_in_a_folder_of_its_own(tmp_path):
+    """tinfoil 0.16.1 alone, by hash, in usr/lib/tinfoil-v3 (it can't share a process with the relay's 0.15.0); its
+    requirements the app's own; checked in the build on the recorded document, by the AppImage's own Python as the app
+    runs it; compiled and its RECORD kept true with the rest; and always the AppImage's own, whatever the environment
+    says, which is kept from the programs DA Vibe Manager starts (hostenv) and given to test-locked.sh's run. (DA
+    Toolkit's ccf2f9a, SealedLore's 34e1e97.)"""
+    from davibemanager import hostenv
+    locked = (ROOT / "packaging" / "test-locked.sh").read_text()
+    assert 'TINFOIL_V3="$W/AppDir/usr/lib/tinfoil-v3"' in BUILD
+    assert ('"$PY" -m pip install -q --no-compile --no-deps --require-hashes --only-binary :all: --target '
+            '"$TINFOIL_V3" \\\n    -r "$P/tinfoil-v3.lock"') in BUILD
+    alone = BUILD[BUILD.index("<<'TINFOIL_V3'\n"):BUILD.index("\nTINFOIL_V3\n")]
+    assert '["tinfoil", "tinfoil-0.16.1.dist-info"]' in alone and "wanted.specifier.contains" in alone
+    check = BUILD[BUILD.index("<<'V3CHECK'\n"):BUILD.index("\nV3CHECK\n")]
+    assert "tinfoil_v3.verify(" in check and "sealing_key(facts)" in check
+    assert 'md.version("tinfoil") != "0.15.0"' in check and '"$PY" -I -B - "$TINFOIL_V3"' in BUILD
+    # checked before the bytecode is cleared away, and compiled and recorded with the rest after
+    assert BUILD.index("<<'V3CHECK'") < BUILD.index("-name __pycache__ -type d -prune -exec rm -rf")
+    assert '"$W/AppDir/usr/python/lib" "$TINFOIL_V3" >/dev/null' in BUILD
+    assert 'site-packages "$TINFOIL_V3"\n' in BUILD
+    assert 'export DAVIBEMANAGER_TINFOIL_V3="$HERE/usr/lib/tinfoil-v3"\n' in APPRUN
+    script = APPRUN.replace('exec "$HERE/usr/python/bin/python3"', ': #') + '\necho "$DVM_APPRUN_SET"\n'
+    run = tmp_path / "AppRun"
+    run.write_text(script)
+    said = subprocess.run(["sh", str(run)], env={"PATH": os.environ.get("PATH", ""),
+                                                 "DAVIBEMANAGER_TINFOIL_V3": "/somewhere/else"},
+                          capture_output=True, text=True).stdout.split()
+    assert "DAVIBEMANAGER_TINFOIL_V3" in said and "DAVIBEMANAGER_TINFOIL_V3" in hostenv.APPRUN_VARS
+    assert 'export DAVIBEMANAGER_TINFOIL_V3="$WORK/squashfs-root/usr/lib/tinfoil-v3"' in locked
