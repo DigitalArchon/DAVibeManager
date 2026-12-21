@@ -24,7 +24,9 @@ here first, then copied.
    no one else (NanoGPT included) can probe our prompt cache.
 3. **Seal** the body with EHBP (HPKE X25519 + AES-GCM) to the attested key and decrypt the reply.
    The transport refuses a 2xx reply that isn't sealed, and from tinfoil-ehbp 0.7.1 a 3xx
-   (`redirect_refused` says so as we do); we refuse any reply that isn't sealed too, whatever its
+   (`redirect_refused` says so as we do); from 0.8.0 it hands a sealed success over only once its
+   first chunk has opened (one that doesn't is raised by the request itself, before any of the
+   reply, "open" included); we refuse any reply that isn't sealed too, whatever its
    status (until 0.7.1 EHBP passed a 3xx through as it came, so a reply the relay made itself, a
    302 with a model's answer in it, would otherwise have passed for the enclave's), one NanoGPT
    doesn't mark as Private Mode, and a stream that ends without its final chunk. An error the

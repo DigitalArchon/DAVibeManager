@@ -368,6 +368,34 @@ async def test_a_reply_the_enclave_didnt_seal_is_refused_whatever_its_status(sta
 REDIRECT_REFUSED = r"^the reply wasn't sealed by the enclave \(HTTP 307\); refused$"
 
 
+async def test_a_sealed_success_whose_first_chunk_doesnt_open_gives_nothing_of_the_reply():
+    """tinfoil-ehbp 0.8.0 hands a sealed 2xx over only once its first chunk has opened: one that doesn't
+    is raised by the request itself, so not even the "open" a caller may ask for comes before the
+    refusal, said as one that couldn't be opened."""
+    from ehbp import AsyncEHBPTransport
+    pub = X25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+
+    class SpoilingRelay(_NonEmptyBodyTransport):
+        async def handle_async_request(self, request):
+            await request.aread()
+            spoiled = (40).to_bytes(4, "big") + bytes(40)       # one frame, its ciphertext nothing that opens
+            return httpx.Response(200, content=spoiled, headers={
+                "content-type": "text/event-stream", "x-nanogpt-private-mode": "tinfoil",
+                "ehbp-response-nonce": "ab" * 32})
+
+    def preflight(request):
+        return httpx.Response(200, json={"cacheScope": SCOPE, "upstreamModel": "glm-5-3"})
+    client = PrivateModeClient(
+        BASE, "sk-test", Enclave(RELAY, verifier=lambda relay, secret: verified(pub)),
+        transport_factory=lambda key, proxy=None: AsyncEHBPTransport.from_public_key_hex(key, inner=SpoilingRelay()),
+        plain_http=httpx.AsyncClient(transport=httpx.MockTransport(preflight)))
+    events = []
+    with pytest.raises(PrivateModeError, match="^the encrypted reply couldn't be opened"):
+        async for event in client.stream("private/glm-5-3", [{"role": "user", "content": "disk full?"}], opened=True):
+            events.append(event)
+    assert events == []
+
+
 async def test_a_redirect_to_a_sealed_request_is_refused_in_the_clients_words(no_proxies):
     """tinfoil-ehbp 0.7.1 refuses a 3xx to a sealed request itself, before the client's own check of the
     reply, and it was told as "the encrypted reply couldn't be opened: UNEXPECTED_REDIRECT: status 307 …"
