@@ -82,7 +82,8 @@ def test_a_relock_keeps_what_is_pinned_unless_asked_to_upgrade():
 
 def test_the_lock_meets_every_floor_pyproject_sets():
     """A relock keeps what the lock already pins, so a floor added for an advisory (certifi's root, Brotli's
-    decoder, pyasn1's and dnspython's denials of service) is only as good as the relock that followed it."""
+    decoder, pyasn1's, dnspython's and opentelemetry-api's denials of service) is only as good as the relock that
+    followed it."""
     import tomllib
 
     def version(text):
@@ -90,11 +91,24 @@ def test_the_lock_meets_every_floor_pyproject_sets():
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     floors = [re.match(r"([A-Za-z0-9_.-]+)>=([0-9.]+)$", d).groups() for d in deps if re.match(r"[\w.-]+>=[\d.]+$", d)]
     assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.2") in floors and ("cryptography", "50.0.2") in floors
+    assert ("opentelemetry-api", "1.45.2") in floors
     pins = {re.sub(r"[-_.]+", "-", n).lower(): v for n, v in
             re.findall(r"^([A-Za-z0-9_.-]+)==([^\s\\]+)", (PACKAGING / "requirements.lock").read_text(), re.M)}
     for name, floor in floors:
         locked = pins[re.sub(r"[-_.]+", "-", name).lower()]
         assert version(locked) >= version(floor), f"{name}=={locked}"
+
+
+def test_the_locked_opentelemetry_api_is_one_the_locked_fastapi_reads():
+    """opentelemetry-api 1.46 moved its logs API to opentelemetry.logs: the old module warns when imported and
+    lost the _internal module FastAPI looks for an unset logger provider in. FastAPI reads the new one from
+    0.165.2, so a relock that moves opentelemetry-api past 1.45 takes FastAPI with it."""
+    def version(text):
+        return tuple(int(part) for part in re.findall(r"\d+", text))
+    pins = dict(re.findall(r"^([A-Za-z0-9_.-]+)==([^\s\\]+)", (PACKAGING / "requirements.lock").read_text(), re.M))
+    assert version(pins["opentelemetry-api"]) >= (1, 45, 2)
+    if version(pins["opentelemetry-api"]) >= (1, 46):
+        assert version(pins["fastapi"]) >= (0, 165, 2), f"fastapi=={pins['fastapi']}"
 
 
 def test_the_base_image_and_downloads_are_pinned():

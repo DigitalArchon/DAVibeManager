@@ -73,6 +73,10 @@ dependencies = [
     # loop (GHSA-rhw4-jf8v-p749, GHSA-8qhf-47q9-4g2j, GHSA-3964-798m-7ccq, GHSA-c576-wqhc-7pm8;
     # Dec 2026). certifi 2026.11.20 is the CA bundle of Dec 2026.
     "urllib3>=2.8.1",
+    # opentelemetry-api, under FastAPI and mcp: 1.45.2 fixes a quadratic-time parse of a traceparent
+    # value (GHSA-mf5v-w3w3-f6cg, Nov 2026). The AppImage's lock takes 1.45.3, the same code: 1.46 moves
+    # the logs API that FastAPI 0.161.1 reads.
+    "opentelemetry-api>=1.45.2",
     # The builder (builder/bridge.py). Pinned exactly: its bundled Claude Code CLI is what the
     # workspace image runs (workspace/pins.py holds that binary's hash)
     "claude-agent-sdk==0.2.164",
