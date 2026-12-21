@@ -137,6 +137,18 @@ class Desktop:
             from .tray import notify
             notify(title, body)
 
+    def tell_of_tray_library(self, told, remember) -> threading.Thread | None:
+        """Where there's no tray only because no AppIndicator library is installed, a notification says once what to
+        install for one (tray.tell_of_library: `told` says whether it has been, `remember` keeps that it was), from a
+        thread of its own (the thread; None where none is due): it asks the session bus and waits on the
+        notification service, neither of which the window's start may wait for."""
+        if not getattr(self.tray, "library_missing", False):
+            return None
+        from .tray import tell_of_library
+        thread = threading.Thread(target=tell_of_library, args=(told, remember), daemon=True, name="tray-library")
+        thread.start()
+        return thread
+
 
 WEBKIT_INSTALL = ("Ubuntu, Mint, Debian: sudo apt install gir1.2-webkit2-4.1 · Fedora: sudo dnf install webkit2gtk4.1 · "
                   "Arch, CachyOS: sudo pacman -S webkit2gtk-4.1")
@@ -533,6 +545,16 @@ def main(argv: list[str] | None = None) -> None:
                 engine.loop.call_soon_threadsafe(engine.remember_window, size["w"], size["h"])
             except RuntimeError:
                 pass                            # the loop has closed: quitting
+
+    def remember_tray_library():
+        """That the tray library's notification was shown, saved on the engine's loop as the window's size is: not
+        saved (the engine gone, quitting), it is said again at the next start."""
+        engine = holder.get("engine")
+        if engine is not None and engine.loop is not None:
+            try:
+                engine.loop.call_soon_threadsafe(engine.remember_tray_library)
+            except RuntimeError:
+                pass
     launches = Launches()
     app = create_app(token, make_engine, desktop, on_quit=lambda: quit_all(), launches=launches)
     server = uvicorn.Server(server_config(app, port))
@@ -615,6 +637,7 @@ def main(argv: list[str] | None = None) -> None:
                     lambda: tray_mod.Tray(on_open=desktop.show, on_new_chat=new_chat, on_quit=quit_all))
                 if not (desktop.tray and desktop.tray.available):
                     desktop.show()            # no tray to come back from: never start hidden
+                    desktop.tell_of_tray_library(lambda: cfg.settings.told_tray_library, remember_tray_library)
                 if shown.is_set():
                     desktop.show()
 

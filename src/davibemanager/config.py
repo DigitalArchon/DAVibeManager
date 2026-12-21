@@ -419,6 +419,9 @@ class Settings:
     # the app window's size as the user last left it (app.py); 0: the default
     window_width: int = 0
     window_height: int = 0
+    # whether a notification has said that the tray icon needs an AppIndicator library, which isn't installed
+    # (tray.tell_of_library): said once on this computer
+    told_tray_library: bool = False
 
 
 @dataclass

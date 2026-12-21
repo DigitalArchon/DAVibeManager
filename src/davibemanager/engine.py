@@ -809,6 +809,13 @@ class Engine:
         s.window_width, s.window_height = width, height
         self._save_config(self.cfg)
 
+    def remember_tray_library(self) -> None:
+        """That a notification has said the tray icon needs an AppIndicator library (tray.tell_of_library): it isn't
+        said again."""
+        if not self.cfg.settings.told_tray_library:
+            self.cfg.settings.told_tray_library = True
+            self._save_config(self.cfg)
+
     # ---------------------------------------------------------------- conversations
 
     def _open(self, conv: Conversation) -> None:

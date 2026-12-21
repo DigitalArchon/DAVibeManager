@@ -64,6 +64,10 @@ finished later. The app never waits on anything for good: a drive or network sha
 answered in ten seconds is taken as gone, and every Stop or Cancel gives you back control within
 a few seconds.
 
+Where your desktop would show a tray icon but the AppIndicator library the icon needs isn't
+installed (KDE on CachyOS, say), a notification says so once, with the package to install; until
+then, closing the window quits the app.
+
 ## AI providers
 
 **Settings → AI providers** lists the providers the app can use, each with what its address says it

@@ -2,11 +2,17 @@
 
 The icon is an XApp StatusIcon where the desktop has XApp (Cinnamon, MATE, Xfce on Mint: a left
 click opens the window), otherwise an Ayatana AppIndicator (a menu, as on GNOME with the
-AppIndicator extension, KDE and most others), or the original AppIndicator with the same API (what
-Arch and CachyOS ship). An AppIndicator counts only where something shows one (a
+AppIndicator extension, KDE and most others), or the original AppIndicator with the same API (Arch
+packages both; CachyOS installs neither). An AppIndicator counts only where something shows one (a
 StatusNotifierWatcher on the session bus: not stock GNOME, without the AppIndicator extension), or
 closing the window would hide it to an icon no one can see. With none, there is no tray and closing
 the window quits the app, as any other app.
+
+Where there is no tray only because neither AppIndicator library is installed, on a desktop that
+would show one (KDE, Omarchy's quickshell, GNOME with the AppIndicator extension), a notification
+says so once, with what to install (tell_of_library): on CachyOS's KDE the app had no icon and said
+nothing of why (DA Private Coder's, Nov 2026). Where nothing would show one, the library wouldn't
+help, and nothing is said.
 
 A second launch (from the menu, or autostart) finds the first through an abstract Unix socket
 named for this user and asks it to show its window, then exits. Anyone on this computer can take an
@@ -21,12 +27,27 @@ import os
 import queue
 import socket
 import struct
+import subprocess
 import sys
 import threading
 from pathlib import Path
 from typing import Callable
 
 ICON = Path(__file__).parent / "web" / "icon.svg"
+# the AppIndicator libraries' GObject introspection namespaces (version 0.1), in the order they are tried:
+# Ayatana's, then the original's, which has the same API
+INDICATORS = ("AyatanaAppIndicator3", "AppIndicator3")
+# what to install for one: Ayatana's typelib, which brings the library with it, from each distribution's own
+# archive (DA Private Coder's, each checked there in Nov 2026: Arch's extra, Fedora 44, Ubuntu 26.04 and 24.04
+# (Mint 22), Debian 12 and 13, openSUSE Tumbleweed, Leap 15.6 and 16.0)
+INDICATOR_INSTALL = {
+    "arch": "sudo pacman -S libayatana-appindicator",
+    "fedora": "sudo dnf install libayatana-appindicator-gtk3",
+    "debian": "sudo apt install gir1.2-ayatanaappindicator3-0.1",
+    "opensuse": "sudo zypper install typelib-1_0-AyatanaAppIndicator3-0_1",
+}
+# how long gdbus is given to hand that notification to the desktop's notification service, before it is ended
+NOTIFY_SECONDS = 10
 
 
 def _socket_name() -> bytes:
@@ -127,6 +148,7 @@ class Tray:
         self.on_open, self.on_new_chat, self.on_quit = on_open, on_new_chat, on_quit
         self.kind = ""
         self._icon = None
+        self._missing: set[str] = set()      # the AppIndicator namespaces that aren't installed here
         for make in (self._xapp, self._ayatana, self._appindicator):
             try:
                 if make():
@@ -137,6 +159,12 @@ class Tray:
     @property
     def available(self) -> bool:
         return bool(self.kind)
+
+    @property
+    def library_missing(self) -> bool:
+        """Whether there's no tray because neither AppIndicator library is installed (not because nothing on the
+        desktop would show one)."""
+        return not self.available and self._missing >= set(INDICATORS)
 
     def _menu(self):
         import gi
@@ -176,15 +204,19 @@ class Tray:
         return self._indicator("AyatanaAppIndicator3", "ayatana")
 
     def _appindicator(self) -> bool:
-        # the original libappindicator, with the same API: what Arch and CachyOS ship (KDE's tray
-        # speaks its protocol, StatusNotifierItem)
+        # the original libappindicator, with the same API, which Arch packages as well as Ayatana's (KDE's
+        # tray speaks its protocol, StatusNotifierItem)
         return self._indicator("AppIndicator3", "appindicator")
 
     def _indicator(self, module: str, kind: str) -> bool:
         import importlib
         import gi
-        gi.require_version(module, "0.1")
-        AI = importlib.import_module(f"gi.repository.{module}")
+        try:
+            gi.require_version(module, "0.1")
+            AI = importlib.import_module(f"gi.repository.{module}")
+        except (ValueError, ImportError):
+            self._missing.add(module)        # its typelib isn't installed
+            raise
         if not _tray_host():
             return False
         ind = AI.Indicator.new("davibemanager", str(ICON), AI.IndicatorCategory.APPLICATION_STATUS)
@@ -246,6 +278,108 @@ def _show(title: str, body: str) -> bool:
         return bool(n.show())
     except Exception:  # noqa: BLE001 - a missed notification is no reason to interrupt anything
         return False
+
+
+# ---------------------------------------------------------------- no AppIndicator library: said once
+
+def os_release(paths: tuple[str, ...] = ("/etc/os-release", "/usr/lib/os-release")) -> dict[str, str]:
+    """The system's os-release (the first of `paths` there is), as a dict: {} if there's none."""
+    for path in paths:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        out = {}
+        for line in text.splitlines():
+            name, eq, value = line.strip().partition("=")
+            if eq and name and not name.startswith("#"):
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                    value = value[1:-1]
+                out[name] = value
+        return out
+    return {}
+
+
+def distribution(release: dict[str, str]) -> str:
+    """Whose packages the system takes (a key of INDICATOR_INSTALL), from os-release's ID and ID_LIKE: "" where it
+    is none of theirs, or RHEL or its kin, whose packages (EPEL's) weren't checked."""
+    ids = [w.lower() for w in (release.get("ID", "") + " " + release.get("ID_LIKE", "")).split()]
+    if {"rhel", "centos"} & set(ids):
+        return ""
+    for w in ids:
+        if w == "arch":
+            return "arch"
+        if w == "fedora":
+            return "fedora"
+        if w in ("debian", "ubuntu"):
+            return "debian"
+        if w == "opensuse" or w.startswith("opensuse-"):
+            return "opensuse"
+    return ""
+
+
+def library_notice(release: dict[str, str]) -> tuple[str, str]:
+    """The notification that says the tray icon needs an AppIndicator library, and what to install for one: the
+    distribution's package where INDICATOR_INSTALL knows it, else the library and its typelib by name."""
+    install = INDICATOR_INSTALL.get(distribution(release))
+    if install:
+        needs, how = "the Ayatana AppIndicator library", f" ({install})"
+    else:
+        needs = ("the Ayatana AppIndicator library for GTK 3 and its GObject introspection data "
+                 "(AyatanaAppIndicator3 0.1)")
+        how = " from your distribution's packages"
+    body = (f"The tray icon needs {needs}, which isn't installed. Until it is, closing the window quits DA Vibe "
+            f"Manager. Install it{how}, then quit DA Vibe Manager and open it again.")
+    return "DA Vibe Manager has no tray icon here", body
+
+
+def _gvariant_text(text: str) -> str:
+    """`text` as a GVariant string in its text form (what gdbus call reads), quoted and escaped."""
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+    return f"'{escaped}'"
+
+
+def tell_desktop(summary: str, body: str) -> bool:
+    """`summary` and `body` as a desktop notification: whether the notification service took it. By gdbus (GLib's
+    own, there wherever the window opens, where libnotify's typelib may not be), each parameter typed (a bare -1
+    is taken by gdbus for an option), as DA Private Coder sends this one; on the thread that asks, which is never
+    the GTK main thread nor the event loop: gdbus is told NOTIFY_SECONDS, and one that hasn't ended a second after
+    is ended (procs.run)."""
+    from . import procs
+    from .hostenv import host_env
+    argv = ["gdbus", "call", "--session", "--timeout", str(NOTIFY_SECONDS), "--dest", "org.freedesktop.Notifications",
+            "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+            _gvariant_text("DA Vibe Manager"), "uint32 0", _gvariant_text(str(ICON)), _gvariant_text(summary),
+            _gvariant_text(body), "@as []", "@a{sv} {}", "int32 -1"]
+    try:
+        done = procs.run(argv, timeout=NOTIFY_SECONDS + 1, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, env=host_env())
+    except (OSError, subprocess.TimeoutExpired):     # no gdbus here, or no answer in time
+        return False
+    return done.returncode == 0 and done.stdout.strip().startswith(b"(uint32")
+
+
+def _host_there() -> bool:
+    """_tray_host(), and False where the session bus can't be asked."""
+    try:
+        return _tray_host()
+    except Exception:  # noqa: BLE001 - no session bus, or no answer within its second: nothing would show an icon
+        return False
+
+
+def tell_of_library(told: Callable[[], bool], remember: Callable[[], None]) -> bool:
+    """Where there's no tray because neither AppIndicator library is installed (Tray.library_missing), say once, as
+    a desktop notification, that the icon needs one and what to install: only if told() says it hasn't been said
+    yet, and only where something on the desktop would show the icon (_tray_host). remember() is called once the
+    notification service has taken it. On a thread of its own (Desktop.tell_of_tray_library): the session bus and
+    the notification service may each wait. Whether it was shown."""
+    if told() or not _host_there():
+        return False
+    if not tell_desktop(*library_notice(os_release())):
+        return False                          # not shown: said at a later start
+    remember()
+    return True
 
 
 AUTOSTART = """[Desktop Entry]

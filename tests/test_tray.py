@@ -1,10 +1,15 @@
-"""Starting with the computer: the autostart entry starts the copy that is running now."""
+"""Starting with the computer: the autostart entry starts the copy that is running now. The tray, where something
+shows one; where there's none only because no AppIndicator library is installed, on a desktop that would show its
+icon, a notification says once what to install for one. Neither the session bus nor the notification service is
+asked: stand-ins answer for both."""
 
 import os
 import socket
 import threading
 
-from davibemanager import config, tray
+import pytest
+
+from davibemanager import app, backup, config, tray
 
 
 def test_autostart_follows_the_running_copy_and_keeps_an_icon_that_lasts(tmp_path, monkeypatch):
@@ -161,3 +166,292 @@ def test_a_copy_that_is_ending_gives_its_name_up_for_the_next_launch(monkeypatch
     finally:
         tray.release_single_instance()
     tray.release_single_instance()                                      # (nothing held: nothing to do)
+
+
+# ---------------------------------------------------------------- no AppIndicator library: said once
+
+class FakeIndicator:
+    """An AppIndicator module (gi.repository.AyatanaAppIndicator3 or AppIndicator3) that makes nothing real."""
+    class IndicatorCategory:
+        APPLICATION_STATUS = 0
+
+    class IndicatorStatus:
+        ACTIVE = 1
+
+    class Indicator:
+        @staticmethod
+        def new(*a):
+            return type("I", (), {"__getattr__": lambda self, name: lambda *a: None})()
+
+
+def gi_with(monkeypatch, installed: set[str], host: bool):
+    """GObject introspection with only `installed` of the AppIndicator namespaces (and no XApp tray), and a desktop
+    whose session bus has a StatusNotifierWatcher or not (`host`): neither GI nor the bus is really asked."""
+    import sys
+    import types
+
+    def require_version(namespace, version):
+        if namespace not in installed:
+            raise ValueError(f"Namespace {namespace} not available")
+    monkeypatch.setitem(sys.modules, "gi", types.SimpleNamespace(require_version=require_version))
+    for namespace in tray.INDICATORS:
+        if namespace in installed:
+            monkeypatch.setitem(sys.modules, f"gi.repository.{namespace}", FakeIndicator)
+        else:
+            monkeypatch.delitem(sys.modules, f"gi.repository.{namespace}", raising=False)
+    monkeypatch.setattr(tray.Tray, "_xapp", lambda self: False)
+    monkeypatch.setattr(tray.Tray, "_menu", lambda self: type("M", (), {"get_children": lambda self: [None]})())
+    monkeypatch.setattr(tray, "_tray_host", lambda: host)
+
+
+def made_tray():
+    return tray.Tray(on_open=lambda: None, on_new_chat=lambda: None, on_quit=lambda: None)
+
+
+@pytest.mark.parametrize("installed, host, kind, missing", [
+    (set(), True, "", True),                                         # neither library: installing one would help
+    (set(), False, "", True),                                        # (whether anything would show it is asked later)
+    ({"AyatanaAppIndicator3"}, False, "", False),                    # the library, but nothing shows its icon
+    ({"AyatanaAppIndicator3"}, True, "ayatana", False),
+    ({"AppIndicator3"}, True, "appindicator", False),                # the original's is just as good
+])
+def test_the_tray_knows_whether_it_has_none_because_no_appindicator_library_is_installed(
+        monkeypatch, installed, host, kind, missing):
+    gi_with(monkeypatch, installed, host)
+    t = made_tray()
+    assert t.kind == kind and t.available is bool(kind) and t.library_missing is missing
+
+
+class Said:
+    """tell_desktop's stand-in: what would have been shown (the real one would reach the desktop)."""
+    def __init__(self, takes=True):
+        self.shown: list[tuple[str, str]] = []
+        self.takes = takes
+
+    def __call__(self, summary, body):
+        self.shown.append((summary, body))
+        return self.takes
+
+
+CACHYOS = {"NAME": "CachyOS Linux", "ID": "cachyos", "ID_LIKE": "arch"}
+
+
+def started(settings, monkeypatch, *, installed=frozenset(), host=True, release=CACHYOS, takes=True) -> Said:
+    """One start of the window's tray (stubbed GI, bus and notifications), with `settings` as the app's: what the
+    desktop was shown. What was said is remembered as the app does it, by the engine (remember_tray_library)."""
+    from davibemanager.engine import Engine
+
+    gi_with(monkeypatch, set(installed), host)
+    said = Said(takes)
+    monkeypatch.setattr(tray, "tell_desktop", said)
+    monkeypatch.setattr(tray, "os_release", lambda: release)
+    engine = Engine.__new__(Engine)
+    engine.cfg, saved = config.Config(settings=settings), []
+    engine._save_config = saved.append
+    d = app.Desktop()
+    d.tray = made_tray()
+    thread = d.tell_of_tray_library(lambda: settings.told_tray_library, engine.remember_tray_library)
+    if thread is not None:
+        thread.join(5)
+        assert not thread.is_alive()
+    assert len(saved) == (1 if said.shown and takes else 0)
+    return said
+
+
+def test_with_no_appindicator_library_where_a_tray_would_show_it_a_notification_says_what_to_install_once(monkeypatch):
+    settings = config.Settings()
+    said = started(settings, monkeypatch)
+    assert said.shown == [("DA Vibe Manager has no tray icon here",
+                           "The tray icon needs the Ayatana AppIndicator library, which isn't installed. Until it is, "
+                           "closing the window quits DA Vibe Manager. Install it (sudo pacman -S "
+                           "libayatana-appindicator), then quit DA Vibe Manager and open it again.")]
+    assert settings.told_tray_library is True
+    assert started(settings, monkeypatch).shown == []                 # the next start says nothing
+
+
+def test_that_it_was_said_is_saved_with_the_settings_and_read_back():
+    settings = config.Settings()
+    settings.told_tray_library = True
+    assert config.from_dict(config.Config(settings=settings).to_dict()).settings.told_tray_library is True
+    assert config.Settings().told_tray_library is False
+
+
+def test_with_no_appindicator_library_and_nothing_to_show_a_tray_icon_nothing_is_said(monkeypatch):
+    """GNOME without the AppIndicator extension, say: the library alone wouldn't give it a tray."""
+    settings = config.Settings()
+    assert started(settings, monkeypatch, host=False).shown == []
+    assert settings.told_tray_library is False                        # said once there is one, if ever
+
+
+@pytest.mark.parametrize("installed", [{"AyatanaAppIndicator3"}, {"AppIndicator3"}])
+@pytest.mark.parametrize("host", [True, False])
+def test_with_an_appindicator_library_nothing_is_said(monkeypatch, installed, host):
+    settings = config.Settings()
+    assert started(settings, monkeypatch, installed=installed, host=host).shown == []
+    assert settings.told_tray_library is False
+
+
+def test_once_it_has_been_said_it_isnt_again_and_the_bus_isnt_asked(monkeypatch):
+    settings = config.Settings(told_tray_library=True)
+    asked: list = []
+    gi_with(monkeypatch, set(), True)
+    monkeypatch.setattr(tray, "_tray_host", lambda: asked.append(1) or True)
+    said = Said()
+    monkeypatch.setattr(tray, "tell_desktop", said)
+    d = app.Desktop()
+    d.tray = made_tray()
+    d.tell_of_tray_library(lambda: settings.told_tray_library, lambda: None).join(5)
+    assert said.shown == [] and asked == []
+
+
+def test_a_notification_the_desktop_didnt_take_is_said_at_the_next_start(monkeypatch):
+    settings = config.Settings()
+    assert len(started(settings, monkeypatch, takes=False).shown) == 1
+    assert settings.told_tray_library is False
+    assert len(started(settings, monkeypatch).shown) == 1 and settings.told_tray_library is True
+
+
+def test_a_restore_from_another_computer_keeps_whether_this_one_was_told(tmp_path):
+    """Whether the library is installed is this computer's own: a backup made where the notification was shown
+    doesn't silence it here, nor one made before it was shown bring it back."""
+    unpacked = tmp_path / "unpacked"
+    (unpacked / "config").mkdir(parents=True)
+    (unpacked / "data").mkdir()
+    there = config.Config()
+    there.settings.told_tray_library, there.settings.theme = True, "light"
+    config.save(there, unpacked / "config" / "config.toml")
+    cfg, _ = backup.settle(unpacked, config.Config())
+    assert cfg.settings.told_tray_library is False and cfg.settings.theme == "light"
+    here = config.Config()
+    here.settings.told_tray_library = True
+    there.settings.told_tray_library = False
+    config.save(there, unpacked / "config" / "config.toml")
+    assert backup.settle(unpacked, here)[0].settings.told_tray_library is True
+
+
+def test_the_notification_is_sent_off_the_thread_that_made_the_window(monkeypatch):
+    """The session bus and the notification service may each keep it waiting: the window's start (pywebview's
+    on_started) hands it on at once, and goes on to the window's signal handlers."""
+    import inspect
+    import time
+
+    gi_with(monkeypatch, set(), True)
+    where: list = []
+
+    def slow(summary, body):
+        time.sleep(2)
+        where.append(threading.current_thread().name)
+        return True
+    monkeypatch.setattr(tray, "tell_desktop", slow)
+    d = app.Desktop()
+    d.tray = made_tray()
+    began = time.monotonic()
+    thread = d.tell_of_tray_library(lambda: False, lambda: None)
+    assert time.monotonic() - began < 0.3
+    thread.join(5)
+    assert where == ["tray-library"]
+    source = inspect.getsource(app.main)
+    assert "desktop.tell_of_tray_library(lambda: cfg.settings.told_tray_library, remember_tray_library)" in source
+    assert "engine.loop.call_soon_threadsafe(engine.remember_tray_library)" in source
+
+
+def test_where_there_is_a_tray_or_no_tray_yet_nothing_is_started():
+    d = app.Desktop()
+    assert d.tell_of_tray_library(lambda: False, lambda: None) is None          # no tray made (the browser)
+    d.tray = type("Shown", (), {"available": True, "library_missing": False})()
+    assert d.tell_of_tray_library(lambda: False, lambda: None) is None
+
+
+ZYPPER = "sudo zypper install typelib-1_0-AyatanaAppIndicator3-0_1"
+
+
+@pytest.mark.parametrize("release, install", [
+    (CACHYOS, "sudo pacman -S libayatana-appindicator"),
+    ({"ID": "arch"}, "sudo pacman -S libayatana-appindicator"),
+    ({"ID": "omarchy", "ID_LIKE": "arch"}, "sudo pacman -S libayatana-appindicator"),
+    ({"ID": "fedora", "VERSION_ID": "44"}, "sudo dnf install libayatana-appindicator-gtk3"),
+    ({"ID": "ubuntu", "ID_LIKE": "debian"}, "sudo apt install gir1.2-ayatanaappindicator3-0.1"),
+    ({"ID": "linuxmint", "ID_LIKE": "ubuntu debian"}, "sudo apt install gir1.2-ayatanaappindicator3-0.1"),
+    ({"ID": "debian"}, "sudo apt install gir1.2-ayatanaappindicator3-0.1"),
+    ({"ID": "opensuse-tumbleweed", "ID_LIKE": "opensuse suse"}, ZYPPER),
+    ({"ID": "opensuse-leap", "ID_LIKE": "suse opensuse"}, ZYPPER),
+])
+def test_the_package_named_is_the_distributions_own(release, install):
+    _, body = tray.library_notice(release)
+    assert f"Install it ({install}), then" in body
+
+
+def test_omarchys_card_names_the_same_package():
+    """Omarchy's card in My apps offers the tray's library too (omarchy.py): the notification names the same one."""
+    from davibemanager import omarchy
+    assert "libayatana-appindicator" in omarchy.PACKAGES
+    assert tray.INDICATOR_INSTALL["arch"] == "sudo pacman -S libayatana-appindicator"
+
+
+@pytest.mark.parametrize("release", [{}, {"ID": "gentoo"}, {"ID": "nixos"}, {"ID": "sles", "ID_LIKE": "suse"},
+                                     {"ID": "almalinux", "ID_LIKE": "rhel centos fedora"},
+                                     {"ID": "rhel", "ID_LIKE": "fedora"}])
+def test_elsewhere_the_library_is_named(release):
+    """Where its package's name wasn't checked (RHEL and its kin take theirs from EPEL), none is guessed."""
+    _, body = tray.library_notice(release)
+    assert ("the Ayatana AppIndicator library for GTK 3 and its GObject introspection data "
+            "(AyatanaAppIndicator3 0.1)") in body
+    assert "sudo" not in body and "Install it from your distribution's packages, then" in body
+
+
+def test_os_release_is_read_as_systemd_writes_it(tmp_path):
+    f = tmp_path / "os-release"
+    f.write_text('# a comment\nNAME="CachyOS Linux"\nID=cachyos\nID_LIKE=\'arch\'\n\nBUILD_ID=rolling\n')
+    release = tray.os_release((str(tmp_path / "none"), str(f)))          # /etc's, else /usr/lib's
+    assert release == {"NAME": "CachyOS Linux", "ID": "cachyos", "ID_LIKE": "arch", "BUILD_ID": "rolling"}
+    assert tray.distribution(release) == "arch"
+    assert tray.os_release((str(tmp_path / "none"),)) == {}
+
+
+# ---------------------------------------------------------------- the notification itself: gdbus
+
+def fake_gdbus(tmp_path, monkeypatch, script: str):
+    """A gdbus of the test's first on PATH: the real one would reach the desktop's notification service."""
+    bin_dir = tmp_path / "gdbus-bin"
+    bin_dir.mkdir()
+    (bin_dir / "gdbus").write_text("#!/bin/sh\n" + script)
+    (bin_dir / "gdbus").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return tmp_path / "argv"
+
+
+def test_the_notification_is_sent_by_gdbus_each_parameter_typed(tmp_path, monkeypatch):
+    argv = fake_gdbus(tmp_path, monkeypatch, f'for a in "$@"; do printf "%s\\n" "$a"; done > {tmp_path / "argv"}\n'
+                                             'echo "(uint32 7,)"\n')
+    assert tray.tell_desktop("A summary", "It's a body") is True
+    sent = argv.read_text().splitlines()
+    assert sent[:5] == ["call", "--session", "--timeout", str(tray.NOTIFY_SECONDS), "--dest"]
+    assert "org.freedesktop.Notifications.Notify" in sent
+    assert sent[-8:] == ["'DA Vibe Manager'", "uint32 0", f"'{tray.ICON}'", "'A summary'", "'It\\'s a body'",
+                         "@as []", "@a{sv} {}", "int32 -1"]
+    assert "-1" not in sent                                            # gdbus would take it for an option
+
+
+@pytest.mark.parametrize("script", ["exit 1\n", "echo 'Error: no such name'\n"])
+def test_a_notification_the_service_didnt_take_is_said_so(tmp_path, monkeypatch, script):
+    fake_gdbus(tmp_path, monkeypatch, script)
+    assert tray.tell_desktop("A summary", "A body") is False
+
+
+def test_without_gdbus_nothing_is_sent(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert tray.tell_desktop("A summary", "A body") is False
+
+
+def test_a_notification_service_that_doesnt_answer_is_waited_for_within_the_limit(tmp_path, monkeypatch):
+    import time
+
+    pid = tmp_path / "pid"
+    fake_gdbus(tmp_path, monkeypatch, f"echo $$ > {pid}\nexec sleep 60\n")
+    monkeypatch.setattr(tray, "NOTIFY_SECONDS", 0.5)
+    began = time.monotonic()
+    assert tray.tell_desktop("A summary", "A body") is False
+    assert time.monotonic() - began < 3
+    gone = int(pid.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(gone, 0)                                               # killed, and reaped
