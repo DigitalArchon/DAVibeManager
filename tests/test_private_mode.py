@@ -1,6 +1,7 @@
 """NanoGPT Private Mode protocol, against a fake relay and a fake attestation verifier."""
 
 import hashlib
+import os
 import json
 from pathlib import Path
 
@@ -741,3 +742,59 @@ async def test_a_private_mode_attestation_that_doesnt_end_is_given_up_and_the_en
         assert len(calls) == 2 and not client.enclave._lock.locked()
     finally:
         gate.set()
+
+
+# ---------------------------------------------------------------- where the attestation keeps its trust root
+
+def test_the_attestations_folders_are_where_they_always_were(monkeypatch, tmp_path):
+    """sigstore keeps Sigstore's trust root, and tinfoil its caches, where platformdirs says: under XDG_DATA_HOME and
+    XDG_CACHE_HOME, else under HOME, else under the password database's home. platformdirs 4.14 to 4.16 (their
+    advisories) hardened runtime and site folders, which neither asks for, and ignore a relative XDG or HOME value as
+    the XDG specification says; an absolute one is used as before."""
+    import platformdirs
+    from sigstore._internal import tuf
+
+    url = "https://tuf-repo-cdn.sigstore.dev"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    data, cache = tuf._get_dirs(url)
+    assert (data, cache) == (tmp_path / "data/sigstore-python/tuf/https%3A%2F%2Ftuf-repo-cdn.sigstore.dev",
+                             tmp_path / "cache/sigstore-python/tuf/https%3A%2F%2Ftuf-repo-cdn.sigstore.dev")
+    assert platformdirs.user_cache_dir("tinfoil", "tinfoil") == str(tmp_path / "cache/tinfoil")
+    monkeypatch.setenv("XDG_DATA_HOME", "relative/data")                     # not absolute: as if unset
+    monkeypatch.setenv("XDG_CACHE_HOME", "")
+    data, cache = tuf._get_dirs(url)
+    assert data.parents[1] == tmp_path / "home/.local/share/sigstore-python"
+    assert cache.parents[1] == tmp_path / "home/.cache/sigstore-python"
+    monkeypatch.delenv("HOME")                                                # then the password database's home
+    import pwd
+    assert tuf._get_dirs(url)[1].parents[1] == Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache/sigstore-python"
+
+
+def test_with_no_home_at_all_a_private_models_attestation_fails_saying_so(tmp_path):
+    """No HOME, no XDG folders and an empty home in the password database (a service account, say): platformdirs
+    rooted Sigstore's trust root and tinfoil's caches at / until 4.14.10, and raises now, as tinfoil is imported. The
+    attestation is refused in words, and nothing is sent (the relay's address is one that can't be reached, in case
+    anything were)."""
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent("""
+        import asyncio, pwd
+        real = pwd.getpwuid
+        pwd.getpwuid = lambda uid: pwd.struct_passwd((*real(uid)[:5], "", real(uid)[6]))      # pw_dir empty
+        from davibemanager.llm import private_mode
+        try:
+            asyncio.run(private_mode.Enclave("https://relay.invalid/api/v1/private/tinfoil").current())
+        except private_mode.PrivateModeError as e:
+            print("refused:", e)
+    """)
+    out = subprocess.run([sys.executable, "-I", "-c", code], env={"PATH": "", "LC_ALL": "C.UTF-8"}, cwd=tmp_path,
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    said = out.stdout.strip()
+    assert said.startswith("refused: the private model's enclave couldn't be attested: could not determine the home "
+                           "directory"), said
+    assert said.endswith("nothing was sent") and not list(tmp_path.iterdir())     # no "~" folder made where it ran

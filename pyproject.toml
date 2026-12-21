@@ -91,6 +91,12 @@ dependencies = [
     # reads its streams with aiter_bytes, under the app's own line and size limits (llm/client.py capped_lines),
     # follows no redirect here and opens no WebSocket; the floor keeps a relock from standing still on an older one.
     "httpx2>=2.18.0",
+    # platformdirs, which places sigstore's trust root and tinfoil's caches (the attestation of a private model):
+    # 4.14.0 fixes six advisories, 4.14.8 ten more, of runtime and site folders that another local user could plant
+    # or redirect (GHSA-2gh9-8m4r-2xwh, GHSA-9w45-w2cj-r5hx, GHSA-pcvr-9h68-jv86 and others; Oct-Nov 2026). Neither
+    # library asks for those folders, and their own are where they were; the floor keeps a relock from standing
+    # still on an older one.
+    "platformdirs>=4.14.8",
     # The builder (builder/bridge.py). Pinned exactly: its bundled Claude Code CLI is what the
     # workspace image runs (workspace/pins.py holds that binary's hash)
     "claude-agent-sdk==0.2.164",
