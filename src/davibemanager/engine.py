@@ -45,7 +45,7 @@ from .builder.tools import Unanswered, check_packages
 from .config import NANOGPT_BASE_URL, Config, data_dir, write_private
 from .conversation import Conversation, fence
 from .gateway import Gateway, Upstream, openai_usage
-from .hostenv import host_env
+from .hostenv import host_env, user_env
 from .hostrun import HostRequest
 from .llm import anthropic_bridge, capabilities, prompts, websearch
 from .llm import routes as routes_mod
@@ -3708,8 +3708,9 @@ class Engine:
     @staticmethod
     def _start_app(argv: list[str], desktop_dir: Path | None, name: str) -> None:
         """Start an app of the user's, detached; a terminal program (its menu entry says so) in a
-        terminal window, as the menu would (launch.py)."""
-        env = host_env()
+        terminal window, as the menu would (launch.py). With the user's own environment, as their menu
+        would start it (hostenv.user_env: not the app's sealed one)."""
+        env = user_env()
         if launch.is_terminal_app(desktop_dir):
             argv = launch.terminal_argv(argv, env)
             if argv is None:

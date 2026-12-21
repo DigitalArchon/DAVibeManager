@@ -34,7 +34,7 @@ from .. import folders
 from .. import no_telemetry
 from .. import share as share_mod
 from ..engine import MAX_ATTACHMENT, Engine, UserError
-from ..hostenv import host_env
+from ..hostenv import user_env
 from ..llm.secure_http import loads
 from ..workspace.podman import PodmanError
 
@@ -633,7 +633,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
             await folders.make(str(folder), what=f"The backup folder {folder}")     # asked off the loop, with a limit
         except OSError as err:
             raise UserError(str(err)) from None
-        await asyncio.create_subprocess_exec("xdg-open", str(folder), env=host_env())
+        await asyncio.create_subprocess_exec("xdg-open", str(folder), env=user_env())    # the user's own
         return {"ok": True}
 
     @app.post("/api/restore/upload")
@@ -692,7 +692,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
                 raise UserError(str(err)) from None
             if not there:
                 raise UserError("That isn't an app you exported.")
-            await asyncio.create_subprocess_exec("xdg-open", str(p.parent), env=host_env())
+            await asyncio.create_subprocess_exec("xdg-open", str(p.parent), env=user_env())
             return {"ok": True}
         if body.get("delivery"):
             installed = e.delivery_detail(str(body["delivery"])).get("installed_to")
@@ -704,7 +704,7 @@ def create_app(token: str, make_engine: Callable[[Callable[[dict], None]], Engin
                 raise UserError(str(err)) from None
             target = target if folder else (target.parent if target else None)
         if target:
-            await asyncio.create_subprocess_exec("xdg-open", str(target), env=host_env())
+            await asyncio.create_subprocess_exec("xdg-open", str(target), env=user_env())
         return {"ok": True}
 
     # ------------------------------------------------------------ events

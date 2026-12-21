@@ -61,10 +61,10 @@ def _set(values: dict[str, str | None]) -> None:
 
 
 def _launch(argv: list[str]) -> bool:
-    """`argv` started on its own, given the environment as it was (host_env), and never waited for: whether it
-    could be started."""
+    """`argv` (the user's browser) started on its own, given the user's environment as it was (user_env), and never
+    waited for: whether it could be started."""
     try:
-        subprocess.Popen(argv, env=host_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(argv, env=user_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
     except OSError:
         return False
@@ -73,8 +73,8 @@ def _launch(argv: list[str]) -> bool:
 
 def _browsers(url: str) -> list[list[str]]:
     """What opens `url` in the user's browser without waiting on anything: each of BROWSER's commands (as webbrowser
-    reads it: %s for the address, else it goes last), then xdg-open, as the environment was."""
-    env = host_env()
+    reads it: %s for the address, else it goes last), then xdg-open, as the user's environment was."""
+    env = user_env()
     found = []
     for entry in (env.get("BROWSER") or "").split(os.pathsep):
         try:
@@ -160,8 +160,23 @@ def _set_by_apprun(env) -> set[str]:
 
 
 def host_env(**extra: str) -> dict[str, str]:
-    dropped = set(APPIMAGE_VARS) | _set_by_apprun(os.environ)
-    env = {k: v for k, v in os.environ.items() if k not in dropped}
+    """The environment for a program that is part of the app's work (podman, tor, a helper, Claude Code, a command
+    the user approved): the environment as it was, as no_telemetry.seal() left it (no switch for telemetry, every
+    off switch set)."""
+    return _as_it_was(os.environ, extra)
+
+
+def user_env(**extra: str) -> dict[str, str]:
+    """The environment for a program the app only opens for the user (their browser, a folder in their file manager,
+    an app of theirs): theirs as it was before the app sealed its own (no_telemetry.user_environment), so the user's
+    own settings, an OTEL_ one of theirs included, and their programs' updates stay theirs."""
+    from . import no_telemetry
+    return _as_it_was(no_telemetry.user_environment(), extra)
+
+
+def _as_it_was(base, extra: dict[str, str]) -> dict[str, str]:
+    dropped = set(APPIMAGE_VARS) | _set_by_apprun(base)
+    env = {k: v for k, v in base.items() if k not in dropped}
     for name, value in ORIGINAL.items():
         if value is None:
             env.pop(name, None)

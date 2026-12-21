@@ -415,3 +415,58 @@ def test_a_distributions_crash_reporter_is_taken_off_pythons_exception_hook(monk
     monkeypatch.setattr(sys, "excepthook", mine)
     no_telemetry.seal()
     assert sys.excepthook is mine
+
+
+# ---------------------------------------------------------------- the user's own programs
+
+def test_the_environment_before_the_first_seal_is_kept_for_the_users_own_programs(monkeypatch):
+    """seal() cleans this process's environment, which every program it starts inherits; a program the app only opens
+    for the user (their browser, file manager, editor, an app of theirs) gets theirs as it was (user_environment):
+    the first seal's copy, which a later seal() doesn't replace, handed out as a copy each time."""
+    monkeypatch.setattr(no_telemetry, "_BEFORE", None)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://their-collector.example:4318")
+    monkeypatch.setenv("DO_NOT_TRACK", "0")
+    assert no_telemetry.user_environment()["OTEL_EXPORTER_OTLP_ENDPOINT"]       # before any seal: as it is now
+    no_telemetry.seal()
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in os.environ and os.environ["DO_NOT_TRACK"] == "1"
+    theirs = no_telemetry.user_environment()
+    assert theirs["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://their-collector.example:4318"
+    assert theirs["DO_NOT_TRACK"] == "0"
+    monkeypatch.setenv("SENTRY_DSN", "https://key@sentry.example/1")
+    no_telemetry.seal()                                                 # again: the first copy stays
+    assert "SENTRY_DSN" not in no_telemetry.user_environment()
+    no_telemetry.user_environment()["MINE"] = "x"
+    assert "MINE" not in no_telemetry.user_environment()
+
+
+def test_what_the_app_opens_for_the_user_gets_their_environment_and_its_own_work_the_sealed_one(monkeypatch, tmp_path):
+    """The browser on a link (BROWSER's command or xdg-open), a folder in the file manager (xdg-open) and an app of
+    theirs from My apps get the user's environment (hostenv.user_env); podman, tor, helpers and Claude Code keep
+    the sealed one (host_env)."""
+    import inspect
+
+    from davibemanager import hostenv
+    from davibemanager.engine import Engine
+    from davibemanager.server import app as server_app
+    monkeypatch.setattr(no_telemetry, "_BEFORE", {**os.environ, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://theirs.example",
+                                                  "DO_NOT_TRACK": "0", "APPDIR": "/tmp/.mount_x"})
+    user, work = hostenv.user_env(), hostenv.host_env()
+    assert user["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://theirs.example" and user["DO_NOT_TRACK"] == "0"
+    assert "APPDIR" not in user                                         # nothing of the AppImage's, as for host_env
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in work and work["DO_NOT_TRACK"] == "1"
+    started = []
+
+    class Popen:
+        def __init__(self, argv, env=None, **kw):
+            started.append((argv, env))
+    import davibemanager.engine as engine_mod
+    monkeypatch.setattr(engine_mod.subprocess, "Popen", Popen)
+    Engine._start_app([str(tmp_path / "TheirApp.AppImage")], None, "Their app")
+    assert [env["OTEL_EXPORTER_OTLP_ENDPOINT"] for _argv, env in started] == ["http://theirs.example"]
+    # the browser (conftest stands in for hostenv._launch, so its source is read)
+    hostenv_source = (SRC / "hostenv.py").read_text()
+    launch = hostenv_source[hostenv_source.index("def _launch("):hostenv_source.index("def _browsers(")]
+    assert "env=user_env()" in launch and "env = user_env()" in hostenv_source[hostenv_source.index("def _browsers("):]
+    source = inspect.getsource(server_app)
+    assert source.count('create_subprocess_exec("xdg-open"') == 3 and "host_env" not in source
+    assert "env = user_env()" in inspect.getsource(Engine._start_app)
