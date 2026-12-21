@@ -86,7 +86,7 @@ from . import sdk_guard
 from .capabilities import norm_id
 from .client import StreamAccumulator, capped_lines, is_private_mode, openai_messages, read_lines
 from .dcap import since_boot
-from .secure_http import ACCEPT_ENCODING, ProviderError, loads
+from .secure_http import ACCEPT_ENCODING, USER_AGENT, ProviderError, loads
 from .tinfoil_v3 import MLKEM768_X25519, SUITE_WORDS, X25519
 
 RELAY_PATH = "/api/v1/private/tinfoil"
@@ -185,8 +185,10 @@ def offered(model_id: str, ids: list[str]) -> bool | None:
 
 def _reading(**options) -> dict:
     """What every client of the relay is made with: only gzip and deflate asked for, its answers read
-    only so far (llm/client.py capped_lines)."""
-    return {"headers": {"Accept-Encoding": ACCEPT_ENCODING}, "event_hooks": {"response": [capped_lines]}, **options}
+    only so far (llm/client.py capped_lines), and the app's fixed User-Agent, which names no library,
+    runtime or version (httpx's own said "python-httpx/0.28.1"; secure_http.USER_AGENT)."""
+    return {"headers": {"Accept-Encoding": ACCEPT_ENCODING, "User-Agent": USER_AGENT},
+            "event_hooks": {"response": [capped_lines]}, **options}
 
 
 def offers_private_mode(base_url: str) -> bool:
@@ -301,7 +303,7 @@ def tinfoil_verify(relay: str, cache_secret: str, *, base_url: str | None = None
     from tinfoil import SecureClient
     from tinfoil.github import fetch_latest_release
 
-    sdk_guard.guard(netguard.is_local, check=netguard.check)
+    sdk_guard.guard(netguard.is_local, check=netguard.check, user_agent=USER_AGENT)
     # The cache secret is passed explicitly, or the SDK would create one under ~/.tinfoil;
     # this client only verifies, it never sends a request.
     client = SecureClient(enclave=enclave, base_url=(base_url or relay) + "/", attestation_bundle_url=relay,
