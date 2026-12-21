@@ -75,6 +75,20 @@ def test_every_locked_package_carries_a_hash(name):
         assert "--hash=sha256:" in hashes, f"{name}.lock: {package}=={version}"
 
 
+@pytest.mark.parametrize("name", ["requirements", "build-requirements", "sdists", "lock-requirements",
+                                  "test-requirements"])
+def test_every_lock_says_the_command_that_wrote_it(name):
+    """pip-tools 7.6.1 under click 8.5 wrote --no-index into every lock's command line, which build.sh never
+    passes: a reader rerunning it would have resolved nothing. 7.6.2 writes what was run."""
+    recorded = re.search(r"^#    (pip-compile .*)$", (PACKAGING / f"{name}.lock").read_text(), re.M)
+    assert recorded, f"{name}.lock names no command"
+    flags = set(re.findall(r"--[\w-]+", recorded.group(1))) - {"--output-file"}
+    run = next(line for line in commands(BUILD) if "pip-compile" in line and
+               ("requirements.lock" in line if name == "requirements" else '"$name.in"' in line))
+    assert flags == set(re.findall(r"--[\w-]+", run)) - {"--output-file"}, recorded.group(1)
+    assert "pip-tools==7.6.2" in (PACKAGING / "lock-requirements.in").read_text().splitlines()
+
+
 def test_a_relock_keeps_what_is_pinned_unless_asked_to_upgrade():
     assert 'cp "$name.lock" "/out/$name.lock"' in BUILD and '"${UPGRADE:-0}" != 1' in BUILD
     assert '-e UPGRADE="${UPGRADE:-0}"' in WRAPPER
