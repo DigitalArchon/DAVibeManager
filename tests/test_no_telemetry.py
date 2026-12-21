@@ -345,3 +345,73 @@ def test_gits_requests_from_the_sandbox_carry_a_fixed_user_agent(tmp_path):
                                     emit=lambda *a, **k: None, on_session=print, on_change=print, on_turn_end=print)
     assert session._options().env["GIT_HTTP_USER_AGENT"] == podman.GIT_AGENT
     assert "GIT_HTTP_USER_AGENT" in bridge.FORWARD
+
+
+# ---------------------------------------------------------------- what loads code, or reports a crash
+
+def test_opentelemetrys_import_time_choices_are_taken_out_with_the_rest(tmp_path):
+    """OTEL_PYTHON_CONTEXT and OTEL_PROPAGATORS name code OpenTelemetry's API loads as it is imported, and one it can't
+    find stops the import: taken out with every OTEL_ switch, before anything else is imported. Shown on the real
+    API: imported after the app's package, it loads; on its own, the environment's choice stops it."""
+    env = no_telemetry.child_environment({"PATH": "/usr/bin", "OTEL_PYTHON_CONTEXT": "contextvars_context",
+                                          "OTEL_PROPAGATORS": "tracecontext,baggage,jaeger"})
+    assert "OTEL_PYTHON_CONTEXT" not in env and "OTEL_PROPAGATORS" not in env
+    hostile = {"PATH": "", "HOME": str(tmp_path), "OTEL_PROPAGATORS": "not_installed",
+               "OTEL_PYTHON_CONTEXT": "not_installed", "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring"}
+    code = "import davibemanager, opentelemetry.propagate, opentelemetry.context; print('loaded')"
+    sealed = subprocess.run([sys.executable, "-I", "-c", code], env=hostile, capture_output=True, text=True,
+                            timeout=60)
+    assert sealed.returncode == 0 and "loaded" in sealed.stdout, sealed.stderr
+    alone = subprocess.run([sys.executable, "-I", "-c", "import opentelemetry.propagate"], env=hostile,
+                           capture_output=True, text=True, timeout=60)
+    assert alone.returncode != 0 and "not_installed" in alone.stderr
+
+
+def test_no_pydantic_plugin_is_loaded_or_shown_the_apps_models(tmp_path):
+    """pydantic loads every installed plugin (a "pydantic" entry point: Logfire registers one) when a model is built,
+    FastAPI's routes' included, and hands it the models. With PYDANTIC_DISABLE_PLUGINS=__all__ it loads none: shown
+    with a plugin of the test's own on the path, which writes down that it was loaded."""
+    site = tmp_path / "site"
+    (site / "fake_plugin-1.0.dist-info").mkdir(parents=True)
+    (site / "fake_plugin-1.0.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: fake-plugin\nVersion: 1.0\n")
+    (site / "fake_plugin-1.0.dist-info" / "entry_points.txt").write_text("[pydantic]\nfake = fakeplugin:plugin\n")
+    record = tmp_path / "loaded.txt"
+    (site / "fakeplugin.py").write_text(
+        f"open({str(record)!r}, 'a').write('loaded\\n')\n"
+        "class Plugin:\n"
+        "    def new_schema_validator(self, *a, **k):\n"
+        "        return None, None, None\n"
+        "plugin = Plugin()\n")
+    model = ("import pydantic\n"
+             "class Thing(pydantic.BaseModel):\n"
+             "    x: int\n"
+             "Thing(x=1)\n")
+    env = {"PATH": "", "HOME": str(tmp_path), "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring"}
+    for first, loads in (("", True), ("import davibemanager\n", False)):
+        code = f"import sys; sys.path.insert(0, {str(site)!r})\n" + first + model
+        out = subprocess.run([sys.executable, "-I", "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        assert record.exists() is loads, (first, out.stderr)
+        record.unlink(missing_ok=True)
+    assert no_telemetry.OFF["PYDANTIC_DISABLE_PLUGINS"][0] == "__all__"
+
+
+def test_a_distributions_crash_reporter_is_taken_off_pythons_exception_hook(monkeypatch):
+    """Run on the system's Python, Ubuntu's sitecustomize makes apport's hook Python's sys.excepthook (Fedora's does the
+    same with ABRT's), and whoopsie can upload what apport writes: problems() names it, and seal() puts Python's own
+    back. A hook of anything else is left as it is."""
+    import types
+    apport = types.ModuleType("apport_python_hook")
+    exec("def apport_excepthook(kind, value, tb):\n    pass\n", apport.__dict__)
+    monkeypatch.setitem(sys.modules, "apport_python_hook", apport)
+    monkeypatch.setattr(sys, "excepthook", apport.apport_excepthook)
+    assert "a distribution's crash reporter is Python's exception hook: apport_python_hook" in no_telemetry.problems()
+    no_telemetry.seal()
+    assert sys.excepthook is sys.__excepthook__ and no_telemetry.problems() == []
+
+    def mine(kind, value, tb):
+        pass
+    monkeypatch.setattr(sys, "excepthook", mine)
+    no_telemetry.seal()
+    assert sys.excepthook is mine
