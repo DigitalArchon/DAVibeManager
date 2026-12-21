@@ -106,6 +106,7 @@ def test_the_lock_meets_every_floor_pyproject_sets():
     floors = [re.match(r"([A-Za-z0-9_.-]+)>=([0-9.]+)$", d).groups() for d in deps if re.match(r"[\w.-]+>=[\d.]+$", d)]
     assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.2") in floors and ("cryptography", "50.0.2") in floors
     assert ("opentelemetry-api", "1.45.2") in floors and ("starlette", "1.11.2") in floors
+    assert ("httpx2", "2.18.0") in floors
     pins = {re.sub(r"[-_.]+", "-", n).lower(): v for n, v in
             re.findall(r"^([A-Za-z0-9_.-]+)==([^\s\\]+)", (PACKAGING / "requirements.lock").read_text(), re.M)}
     for name, floor in floors:

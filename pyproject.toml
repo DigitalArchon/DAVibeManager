@@ -85,6 +85,12 @@ dependencies = [
     # value (GHSA-mf5v-w3w3-f6cg, Nov 2026). The AppImage's lock takes 1.45.3, the same code: 1.46 moves
     # the logs API that FastAPI 0.161.1 reads.
     "opentelemetry-api>=1.45.2",
+    # httpx2, the OpenAI SDK's HTTP library (and mcp's), and httpcore2, which moves with it: 2.18.0 caps a line its
+    # aiter_lines holds (GHSA-9333-m6rv-gmq9), drops Proxy-Authorization on a redirect to another origin
+    # (GHSA-5r6f-m46c-mphm) and joins a fragmented WebSocket message once (GHSA-3w8q-h8jv-vvhw); Dec 2026. The SDK
+    # reads its streams with aiter_bytes, under the app's own line and size limits (llm/client.py capped_lines),
+    # follows no redirect here and opens no WebSocket; the floor keeps a relock from standing still on an older one.
+    "httpx2>=2.18.0",
     # The builder (builder/bridge.py). Pinned exactly: its bundled Claude Code CLI is what the
     # workspace image runs (workspace/pins.py holds that binary's hash)
     "claude-agent-sdk==0.2.164",

@@ -114,6 +114,30 @@ async def test_an_error_body_is_read_to_64_kb_and_a_whole_body_to_32_mb(monkeypa
         await read_through_hook(httpx.Response(200, content=b"x", headers={"content-encoding": "zstd"}))
 
 
+async def test_a_reply_streamed_through_the_sdks_own_client_is_held_to_the_apps_line_limit_and_no_other(monkeypatch):
+    """httpx2 2.18 caps a line its aiter_lines buffers at 1 MiB (GHSA-9333-m6rv-gmq9). The SDK reads its stream with
+    aiter_bytes, through capped_lines, so the app's own limit (MAX_LINE_CHARS, 32 MiB: a picture in a reply is one
+    line) is the one that holds: a line of 2 MiB streams whole through the client LLMClient makes, and one past the
+    app's limit is refused there."""
+    from helpers import sse
+
+    text = "x" * (2 << 20)
+
+    def answer(request):
+        return httpx2.Response(200, content=apieces(sse(({"role": "assistant", "content": text}, None),
+                                                        ({}, "stop")).encode(), 65536),
+                               headers={"content-type": "text/event-stream"})
+    client = LLMClient("https://x.test/v1", "k")
+    assert isinstance(client._client._client, httpx2.AsyncClient)
+    client._client._client._transport = httpx2.MockTransport(answer)
+    said = [value async for kind, value in client.stream("m", [{"role": "user", "content": "hi"}]) if kind == "text"]
+    assert "".join(said) == text
+    monkeypatch.setattr(client_mod, "MAX_LINE_CHARS", 1 << 20)
+    with pytest.raises(ProviderError, match="a line of more than"):
+        async for _ in client.stream("m", [{"role": "user", "content": "hi"}]):
+            pass
+
+
 async def test_a_reply_asked_for_whole_is_held_to_32_mb_whatever_its_content_type(monkeypatch):
     monkeypatch.setattr(client_mod, "MAX_BODY_BYTES", 50_000)
     client = LLMClient("https://x.test/v1", "k")
