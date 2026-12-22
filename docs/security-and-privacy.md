@@ -640,7 +640,7 @@ works on) directly with each other, through Tor, with no server and no account:
 
 The window talks to the app through a server on this computer that answers only requests carrying a
 key made for this start. The app reports nothing about those requests, and the server's own
-telemetry is switched off ([No telemetry](#no-telemetry)). The key is never on a command line, where anyone else logged in could read
+telemetry is kept off ([No telemetry](#no-telemetry)). The key is never on a command line, where anyone else logged in could read
 it: a browser is opened on a code that works once, for a couple of minutes, and only for you. The
 folders the app runs and listens in are yours alone. A model's reply is shown with its formatting,
 cleaned first: it can't make the window load anything (a picture, an embed) or run script, and its
@@ -648,9 +648,11 @@ links open in your browser.
 
 ## No telemetry
 
-DA Vibe Manager contains no telemetry, analytics or crash reporting of its own. It switches off the
-telemetry mechanisms of the libraries and programs it uses, removes identifying headers from its
-requests, refuses to start when known telemetry code was loaded into it first, and its build checks
+DA Vibe Manager contains no telemetry, analytics or crash reporting of its own, and has never sent
+any. Some of the libraries it uses have reporting built in, which stays off unless something outside
+the app switches it on, and the app never does; Claude Code in its sandbox runs with its own
+reporting switched off. It closes the known ways a setting or code from outside could switch any of
+it on, removes identifying headers from its requests, refuses to start when known telemetry code was loaded into it first, and its build checks
 that no known reporting package ships. What that covers, and how far it goes:
 
 - **The known switches are turned off.** As it starts, before anything else, the app takes out of its
