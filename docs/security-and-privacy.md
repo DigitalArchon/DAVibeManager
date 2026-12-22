@@ -639,8 +639,8 @@ works on) directly with each other, through Tor, with no server and no account:
 ## The window
 
 The window talks to the app through a server on this computer that answers only requests carrying a
-key made for this start. Nothing about those requests goes anywhere: the server's own telemetry
-is off, and nothing can turn it on ([No telemetry](#no-telemetry)). The key is never on a command line, where anyone else logged in could read
+key made for this start. The app reports nothing about those requests, and the server's own
+telemetry is switched off ([No telemetry](#no-telemetry)). The key is never on a command line, where anyone else logged in could read
 it: a browser is opened on a code that works once, for a couple of minutes, and only for you. The
 folders the app runs and listens in are yours alone. A model's reply is shown with its formatting,
 cleaned first: it can't make the window load anything (a picture, an embed) or run script, and its
@@ -648,30 +648,39 @@ links open in your browser.
 
 ## No telemetry
 
-DA Vibe Manager sends nothing about itself, how you use it, your computer or its errors to anyone:
-no usage statistics, no crash or error reports, no tracing or metrics, and nothing that libraries it
-uses would send on their own. The requests you do make (to your AI provider, a search, an
-attestation's checks) go with a fixed `User-Agent: DAVibeManager` and without the headers with which
-the OpenAI SDK and others describe your computer: its operating system, processor and Python, and
-their versions. The gateway passes none of Claude Code's on either.
+DA Vibe Manager contains no telemetry, analytics or crash reporting of its own. It switches off the
+telemetry mechanisms of the libraries and programs it uses, removes identifying headers from its
+requests, refuses to start when known telemetry code was loaded into it first, and its build checks
+that no known reporting package ships. What that covers, and how far it goes:
 
-- **Nothing can turn it on.** As it starts, before anything else, the app takes out of its environment
-  every variable that could switch telemetry on (`OTEL_*`, `FASTAPI_OTEL_*`, `SENTRY_*`, `LOGFIRE_*`,
+- **The known switches are turned off.** As it starts, before anything else, the app takes out of its
+  environment the variables it knows can switch telemetry on (`OTEL_*`, `FASTAPI_OTEL_*`, `SENTRY_*`, `LOGFIRE_*`,
   `DD_*`, `NEW_RELIC_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`, `ANTHROPIC_OPEN_TELEMETRY_*`, a `NODE_OPTIONS` or
   `PYTHONPATH` that loads a tracer, and `SSLKEYLOGFILE`, with which TLS libraries write down the keys that
   open their encrypted traffic), and sets the off switches libraries and programs honour (`OTEL_SDK_DISABLED`,
   `DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`,
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and others). Every program it starts inherits that: the
-  commands you approve, Podman, and Claude Code in the sandbox, which is also given those off
-  switches. OpenTelemetry, which FastAPI and the MCP library use, is held to its no-op parts, and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and others). What it runs as part of its work inherits
+  that: the commands you approve, Podman, and Claude Code in the sandbox, which is also given those
+  off switches. OpenTelemetry, which FastAPI and the MCP library use, is held to its no-op parts, and
   FastAPI's own telemetry is off.
-- **It refuses to run with telemetry code in it.** If something on your computer loads telemetry code
-  into every Python program (a `sitecustomize`, a `.pth` file, `PYTHONPATH`), the app doesn't start,
-  and says what it found.
-- **None is shipped.** No package that exists to send telemetry is in the AppImage: the build stops if
-  one is.
-- **You can check.** `DAVibeManager-*.AppImage --check-telemetry` (or `davibemanager
-  --check-telemetry` from source) says whether anything could send telemetry, and what.
+- **Known telemetry code loaded first stops the start.** Should something on this computer add a known
+  tracer or error reporter to every Python program (a `sitecustomize`, a `.pth` file, `PYTHONPATH`), the
+  app says what it found and doesn't start. A distribution's crash reporter installed as Python's exception hook
+  (Ubuntu's apport, Fedora's ABRT) is taken off it.
+- **Identifying headers are taken off its requests.** The requests you do make (to your AI provider, a
+  search, an attestation's checks) go with a fixed `User-Agent: DAVibeManager`, the same on every
+  computer, and without the headers with which the OpenAI SDK and others describe your computer: its
+  operating system, processor and Python, and their versions. The gateway passes none of Claude
+  Code's on either.
+- **Your own programs stay yours.** What the app only opens for you (your browser, your file manager,
+  an app of yours from My apps) gets your environment as it was, your own settings included.
+- **The build checks what ships.** No known reporting package is in the AppImage: its build stops if
+  one would be.
+
+To check: `DAVibeManager-*.AppImage --check-telemetry` (or `davibemanager --check-telemetry` from
+source) reports what it can see in a copy of the app started for the check: a switch still set, an
+off switch missing, known telemetry code loaded, an OpenTelemetry provider other than its no-op one.
+It can't prove that nothing else on the computer reports.
 
 What the app does contact without you asking each time is in [Who the app talks to](#who-the-app-talks-to):
 the checks of a private or TEE model, looks for your apps' new releases, Tor for sync, and your router.
