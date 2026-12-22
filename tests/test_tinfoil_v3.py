@@ -351,6 +351,40 @@ def test_the_fetch_rules_hold_whatever_the_client():
         tinfoil_v3.read_capped([b"ab"], deadline=time.monotonic() - 1)
 
 
+def test_the_whole_document_its_end_included_comes_within_the_deadline(monkeypatch):
+    """The deadline holds for the whole body, not only as each chunk arrives:
+    a stream whose last chunk came in time but whose end came late is
+    refused, and a read that fails once the deadline has passed (the read
+    timeout the caller kept to the time left) is said as the deadline. A
+    read that fails before it is said as itself."""
+    import types
+
+    clock = [100.0]
+    monkeypatch.setattr(tinfoil_v3, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def stream(then: BaseException | None = None):
+        yield b'{"format": '
+        clock[0] = 161.0  # the deadline (160) passes while the next read waits
+        if then is not None:
+            raise then
+
+    with pytest.raises(tinfoil_v3.V3Error, match="in time"):
+        tinfoil_v3.read_capped(stream(), deadline=160.0)  # its end, late
+    clock[0] = 100.0
+    with pytest.raises(tinfoil_v3.V3Error, match="in time") as late:
+        tinfoil_v3.read_capped(stream(TimeoutError("the read timed out")), deadline=160.0)
+    assert isinstance(late.value.__cause__, TimeoutError)
+
+    def failing_in_time():
+        yield b"{"
+        raise ConnectionResetError("reset by peer")
+
+    clock[0] = 100.0
+    with pytest.raises(ConnectionResetError, match="reset by peer"):
+        tinfoil_v3.read_capped(failing_in_time(), deadline=160.0)
+    assert tinfoil_v3.read_capped(iter([b"{", b"}"]), deadline=160.0) == b"{}"
+
+
 # --- the key to seal to ----------------------------------------------------------------
 
 
