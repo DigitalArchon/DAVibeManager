@@ -71,15 +71,18 @@ def no_core_dumps() -> None:
 
 def check_telemetry() -> list[str]:
     """--check-telemetry: what, if anything, could send telemetry from the app as it starts (no_telemetry.problems,
-    once the server's modules are loaded, OpenTelemetry's API with them), printed for the user: [] for nothing."""
+    once the server's modules are loaded, OpenTelemetry's API with them), printed for the user: [] for nothing. It says
+    what it found, and that it sees only this copy of the app: not whether anything else on the computer reports."""
     from . import no_telemetry
     from .server import app as _server         # noqa: F401 - FastAPI and what it loads, as the app runs with them
     found = no_telemetry.problems()
     if found:
-        print("DA Vibe Manager could send telemetry:", *(f"- {p}" for p in found), sep="\n")
+        print("DA Vibe Manager found what could send telemetry:", *(f"- {p}" for p in found),
+              "This checks only this copy of the app as it runs.", sep="\n")
     else:
-        print("DA Vibe Manager sends no telemetry: no switch for it is set, every off switch is, no telemetry code is "
-              "loaded, and OpenTelemetry's providers are its no-op ones.")
+        print("DA Vibe Manager found nothing that would send telemetry: no switch for it is set, every off switch is, "
+              "no known telemetry code is loaded, and OpenTelemetry's providers are its no-op ones. This checks only "
+              "this copy of the app as it runs.")
     return found
 
 
@@ -489,7 +492,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="with the browser: only print the URL (for opening it yourself)")
     ap.add_argument("--port", type=int, default=0, help="port to listen on (default: random)")
     ap.add_argument("--check-telemetry", action="store_true",
-                    help="say whether anything here could send telemetry, then exit (docs/security-and-privacy.md)")
+                    help="say what this copy of the app finds that could send telemetry, then exit "
+                         "(docs/security-and-privacy.md)")
     args = ap.parse_args(argv)
     if args.window and args.no_open:
         # --no-open prints the address for a browser; until Nov 2026 it won over --window without a word (DA Toolkit's)

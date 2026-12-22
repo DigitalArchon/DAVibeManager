@@ -127,6 +127,10 @@ def test_what_describes_this_computer_is_taken_off_a_request(headers):
 
 # ---------------------------------------------------------------- refusing to start
 
+# What --check-telemetry says: what it found, and how far it sees (never a verdict on the computer)
+FOUND_NOTHING = "DA Vibe Manager found nothing that would send telemetry: "
+HOW_FAR = "This checks only this copy of the app as it runs."
+
 def _source_run(tmp_path, sitecustomize: str, *args: str) -> subprocess.CompletedProcess:
     """`python -m davibemanager ARGS` as from source (not -I: PYTHONPATH and its sitecustomize are read), with a
     sitecustomize of the test's own on PYTHONPATH, as something on the computer could put one there."""
@@ -183,7 +187,8 @@ def test_sentry_set_up_before_it_is_refused_and_sentry_merely_there_is_not(tmp_p
     if set_up:
         assert out.returncode == 1 and "sentry_sdk (set up)" in out.stderr, out.stderr
     else:
-        assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+        assert out.returncode == 0 and FOUND_NOTHING in out.stdout and HOW_FAR in out.stdout, out.stdout + out.stderr
+        assert "sends no telemetry" not in out.stdout
 
 
 def test_the_check_says_nothing_is_wrong_in_a_hostile_environment_once_sealed(tmp_path):
@@ -193,7 +198,18 @@ def test_the_check_says_nothing_is_wrong_in_a_hostile_environment_once_sealed(tm
            "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring"}
     out = subprocess.run([sys.executable, "-m", "davibemanager", "--check-telemetry"], env=env, cwd=tmp_path,
                          capture_output=True, text=True, timeout=60)
-    assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+    assert out.returncode == 0 and FOUND_NOTHING in out.stdout and HOW_FAR in out.stdout, out.stdout + out.stderr
+
+
+def test_the_check_says_what_it_found_and_that_it_sees_only_this_copy(monkeypatch, capsys):
+    """A switch set after the seal, as the check would find one: it names it, and says how far it sees."""
+    from davibemanager import app
+
+    monkeypatch.setenv("SENTRY_DSN", HOSTILE["SENTRY_DSN"])
+    assert any(p.startswith("SENTRY_DSN is set") for p in app.check_telemetry())
+    out = capsys.readouterr().out
+    assert out.startswith("DA Vibe Manager found what could send telemetry:\n- ") and "- SENTRY_DSN is set" in out
+    assert out.rstrip().endswith(HOW_FAR) and FOUND_NOTHING not in out
 
 
 # ---------------------------------------------------------------- the programs it starts
