@@ -10,7 +10,6 @@ import os
 import shlex
 import shutil
 import subprocess
-import threading
 
 # where the system keeps its GObject introspection typelibs (Fedora, Debian/Ubuntu, Arch)
 HOST_TYPELIB_DIRS = ("/usr/lib64/girepository-1.0", "/usr/lib/x86_64-linux-gnu/girepository-1.0",
@@ -47,19 +46,6 @@ def put_back(name: str) -> None:
         os.environ[name] = value
 
 
-# webbrowser.open as it was, once browsers_get_the_original_environment put open_url in its place
-_REAL_OPEN = None
-_BROWSER_LOCK = threading.Lock()
-
-
-def _set(values: dict[str, str | None]) -> None:
-    for name, value in values.items():
-        if value is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = value
-
-
 def _launch(argv: list[str]) -> bool:
     """`argv` (the user's browser) started on its own, given the user's environment as it was (user_env), and never
     waited for: whether it could be started."""
@@ -90,43 +76,27 @@ def _browsers(url: str) -> list[list[str]]:
 
 
 def open_url(url: str, new: int = 0, autoraise: bool = True) -> bool:
-    """The user's browser on `url`, given the environment as it was before this app changed it for itself
-    (set_for_self: GTK_USE_PORTAL=0, which the portal's refusal of an undumpable process asks for, and
-    GI_TYPELIB_PATH): webbrowser hands a browser the process's own environment, so it opened its file dialogs
-    without the portal the desktop asked for, wherever the window's links were opened (the cross-app standard,
-    Nov 2026).
-
-    It is started on its own (BROWSER's command, else xdg-open: _browsers), never waited for. webbrowser's first
-    use asks `xdg-settings get default-web-browser` for the default browser with no time limit, and waits up to
-    five seconds for some browsers to answer, on the thread that opened the link: the window's, which froze with
-    it until Nov 2026. Only where neither is there is it webbrowser.open, the environment put back for the call
-    alone, under a lock, and set again after (GTK reads GTK_USE_PORTAL once, when it first needs a dialog); there
-    is no xdg-settings to wait on there either (it comes with xdg-open)."""
-    if not str(url).startswith("-"):            # (never an option of the program's)
-        for argv in _browsers(str(url)):
-            if _launch(argv):
-                return True
-    import webbrowser
-
-    real = webbrowser.open if webbrowser.open is not open_url else _REAL_OPEN
-    with _BROWSER_LOCK:
-        mine = {name: os.environ.get(name) for name in ORIGINAL}
-        _set(ORIGINAL)
-        try:
-            return real(url, new, autoraise)
-        finally:
-            _set(mine)
+    """The user's browser on `url`, started as their programs are (user_env: their environment as it was before
+    no_telemetry.seal(), with what set_for_self changed for this process as it was: GTK_USE_PORTAL=0, which the
+    portal's refusal of an undumpable process asks for, and GI_TYPELIB_PATH): BROWSER's command, else xdg-open
+    (_browsers), each started on its own and never waited for (_launch). webbrowser's first use asks `xdg-settings get
+    default-web-browser` with no time limit, and waits up to five seconds for some browsers, on the thread that opened
+    the link: the window's, which froze with it until Nov 2026. Whether one could be started: where there is neither,
+    nothing is started and False is said (app.main has printed the address to open by hand). Until Dec 2026 it fell
+    back on webbrowser.open with the environment put back in os.environ for the call: os.environ changed while the
+    server's and the gateway's threads ran, and a setenv while another thread reads the environment can crash the
+    process. After seal() nothing here writes to os.environ. (`new` and `autoraise` are webbrowser's, unused.)"""
+    if str(url).startswith("-"):                # never an option of the opener's
+        return False
+    return any(_launch(argv) for argv in _browsers(str(url)))
 
 
 def browsers_get_the_original_environment() -> None:
     """Every webbrowser.open of this process (and open_new, open_new_tab, which call it) through open_url: the
     window's own (pywebview opens a link the user clicks with it) as well as the app's."""
-    global _REAL_OPEN
     import webbrowser
 
-    if _REAL_OPEN is None and webbrowser.open is not open_url:
-        _REAL_OPEN = webbrowser.open
-        webbrowser.open = open_url
+    webbrowser.open = open_url
 
 
 def _set_by_apprun(env) -> set[str]:

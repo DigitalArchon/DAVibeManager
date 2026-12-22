@@ -11,6 +11,7 @@ from keyring.errors import KeyringLocked
 
 from davibemanager import creds, engine as engine_mod
 from davibemanager.app import no_core_dumps as REAL_NO_CORE_DUMPS          # before conftest stands in for it
+from davibemanager.hostenv import _launch as REAL_LAUNCH  # before conftest stands in for it
 from davibemanager.hostenv import browsers_get_the_original_environment as REAL_BROWSERS
 from davibemanager.models import KeyringWait, UserError
 from davibemanager.workspace import scripts
@@ -230,19 +231,22 @@ def test_core_dumps_are_set_off_as_the_standard_says_whatever_the_hard_limit(mon
 def test_a_browser_is_started_with_the_environment_as_it_was_not_the_apps_own(monkeypatch):
     """GTK_USE_PORTAL=0 is the app's own (the portal refuses an undumpable process): webbrowser hands the browser
     the process's environment, so the app's browser, and every link the window opened (pywebview's
-    webbrowser.open), lost the portal's dialogs the desktop asked for (the cross-app standard, Nov 2026)."""
+    webbrowser.open), lost the portal's dialogs the desktop asked for (the cross-app standard, Nov 2026). Each is
+    started with the user's environment instead (hostenv.user_env), this process's own left as it is."""
     import webbrowser
 
     from davibemanager import app, hostenv
 
     seen = []
 
-    def browser(url, new=0, autoraise=True):
-        seen.append((url, new, os.environ.get("GTK_USE_PORTAL"), os.environ.get("GI_TYPELIB_PATH")))
-        return True
+    class Popen:
+        def __init__(self, argv, env=None, **kw):
+            seen.append((argv[-1], env.get("GTK_USE_PORTAL"), env.get("GI_TYPELIB_PATH")))
     monkeypatch.setattr(hostenv, "ORIGINAL", {})
-    monkeypatch.setattr(hostenv, "_REAL_OPEN", None)
-    monkeypatch.setattr(webbrowser, "open", browser)
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: pytest.fail("webbrowser's own opener"))
+    monkeypatch.setattr(hostenv, "_launch", REAL_LAUNCH)                # conftest's stands in for it
+    monkeypatch.setattr(hostenv, "_browsers", lambda url: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv.subprocess, "Popen", Popen)
     monkeypatch.setenv("GTK_USE_PORTAL", "1")
     monkeypatch.delenv("GI_TYPELIB_PATH", raising=False)
     app.own_dialogs()
@@ -251,7 +255,8 @@ def test_a_browser_is_started_with_the_environment_as_it_was_not_the_apps_own(mo
     assert webbrowser.open is hostenv.open_url
     webbrowser.open_new_tab("https://example.org/")               # as pywebview opens a link the user clicked
     app.browser_opener(8123, app.Launches())()
-    assert [(n, portal, typelib) for _, n, portal, typelib in seen] == [(2, "1", None), (0, "1", None)]
+    assert [(portal, typelib) for _, portal, typelib in seen] == [("1", None), ("1", None)]
+    assert seen[0][0] == "https://example.org/" and seen[1][0].startswith("http://127.0.0.1:8123/#c=")
     assert os.environ["GTK_USE_PORTAL"] == "0" and os.environ["GI_TYPELIB_PATH"] == "/opt/app/girepository-1.0"
 
 

@@ -106,7 +106,8 @@ def dumpable_test_run(monkeypatch):
     monkeypatch.setattr(app, "no_core_dumps", lambda: None)
     # nor is webbrowser.open replaced for the whole run (hostenv.open_url is tested by itself)
     monkeypatch.setattr(app.hostenv, "browsers_get_the_original_environment", lambda: None)
-    # and no test starts this computer's browser: open_url goes on to webbrowser.open, which tests stand in for
+    # and no test starts this computer's browser: open_url starts nothing where _launch says it couldn't (a test
+    # stands in for _launch and _browsers to see what would be started)
     monkeypatch.setattr(app.hostenv, "_launch", lambda argv: False)
 
 

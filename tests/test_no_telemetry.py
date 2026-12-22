@@ -470,3 +470,34 @@ def test_what_the_app_opens_for_the_user_gets_their_environment_and_its_own_work
     source = inspect.getsource(server_app)
     assert source.count('create_subprocess_exec("xdg-open"') == 3 and "host_env" not in source
     assert "env = user_env()" in inspect.getsource(Engine._start_app)
+
+
+def test_nothing_writes_to_the_environment_after_the_seal_on_the_way_to_a_browser(monkeypatch):
+    """After seal(), os.environ is never changed again: a setenv while another thread (the window's server, the
+    gateway, a worker) reads the environment can crash the process. Every write to it goes through putenv or
+    unsetenv: both refuse here while a link is opened, by BROWSER's command or xdg-open and where there is neither
+    (until Dec 2026 open_url then put the user's GTK_USE_PORTAL back into os.environ around webbrowser.open)."""
+    import webbrowser
+    from unittest import mock
+
+    from davibemanager import hostenv
+    monkeypatch.setattr(hostenv, "ORIGINAL", {"GTK_USE_PORTAL": "1"})          # what set_for_self changed
+    writes, started, fallen_back = [], [], []
+
+    def refused(*args):
+        writes.append(args)
+        raise AssertionError(f"the environment written to: {args}")
+    monkeypatch.setattr(hostenv, "_launch", lambda argv: started.append(argv) or True)   # conftest's says no
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: fallen_back.append(url) or True)
+    monkeypatch.setattr(hostenv, "_REAL_OPEN", None, raising=False)
+    # for the calls alone (pytest itself writes PYTEST_CURRENT_TEST around each test)
+    with mock.patch.object(os, "putenv", refused), mock.patch.object(os, "unsetenv", refused):
+        monkeypatch.setattr(hostenv, "_browsers", lambda url: [["xdg-open", url]])
+        assert hostenv.open_url("http://127.0.0.1:1/a") is True
+        monkeypatch.setattr(hostenv, "_browsers", lambda url: [])           # neither BROWSER nor xdg-open
+        assert hostenv.open_url("http://127.0.0.1:1/b") is False
+    assert writes == [] and fallen_back == [] and started == [["xdg-open", "http://127.0.0.1:1/a"]]
+    # and the sentinel works: a write in its place is caught
+    with mock.patch.object(os, "putenv", refused), pytest.raises(AssertionError, match="written to"):
+        os.environ["SOME_NAME"] = "x"
+    os.environ.pop("SOME_NAME", None)

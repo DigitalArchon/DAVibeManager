@@ -265,13 +265,13 @@ async def test_an_unauthenticated_upload_is_cut_off_over_the_socket(tmp_path):
 def test_the_browser_is_opened_on_a_one_time_code_never_the_token(monkeypatch):
     """A browser's command line shows every user of this computer what it was opened with: it was the token
     (?t=…), which gave them the app for as long as it ran."""
-    import webbrowser
-
+    from davibemanager import hostenv
     from davibemanager.app import browser_opener
     from davibemanager.server.app import Launches
 
     opened, launches = [], Launches()
-    monkeypatch.setattr(webbrowser, "open", lambda url, *a: opened.append(url))
+    monkeypatch.setattr(hostenv, "_browsers", lambda url: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv, "_launch", lambda argv: opened.append(argv[-1]) or True)
     browser_opener(8123, launches)()
     browser_opener(8123, launches)()                     # a second launch: a code of its own
     assert all(u.startswith("http://127.0.0.1:8123/#c=") and "t=" not in u for u in opened)
@@ -283,11 +283,9 @@ def test_the_browser_is_opened_on_a_one_time_code_never_the_token(monkeypatch):
 def _main_runs_here(monkeypatch, tmp_path):
     """app.main in this test's own folders, with no single-instance name taken and a server that starts and is done
     at once. Returns the addresses a browser was opened on."""
-    import webbrowser
-
     import uvicorn
 
-    from davibemanager import tray
+    from davibemanager import hostenv, tray
 
     class Server:                      # starts, and is done at once
         def __init__(self, config):
@@ -302,7 +300,8 @@ def _main_runs_here(monkeypatch, tmp_path):
     monkeypatch.setattr(tray, "claim_single_instance", lambda on_show: True)
     monkeypatch.setattr(uvicorn, "Server", Server)
     opened = []
-    monkeypatch.setattr(webbrowser, "open", lambda url, *a: opened.append(url))
+    monkeypatch.setattr(hostenv, "_browsers", lambda url: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv, "_launch", lambda argv: opened.append(argv[-1]) or True)
     return opened
 
 
