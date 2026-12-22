@@ -332,6 +332,88 @@ def test_the_document_is_fetched_as_every_outside_answer_is():
         fetch_document(f"{ORIGIN}/.well-known/tinfoil-attestation?nonce=00", client=down.client())
 
 
+def _trusting(tmp_path) -> tuple[ssl.SSLContext, ssl.SSLContext]:
+    """A server's TLS context on a certificate of its own, and a client's that trusts it."""
+    cert, key, _fp = certificate(tmp_path, "127.0.0.1")
+    serving_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    serving_ctx.load_cert_chain(cert, key)
+    trusting = ssl.create_default_context(cafile=str(cert))
+    trusting.check_hostname = False          # its name is this computer's; the reads are what's tested
+    return serving_ctx, trusting
+
+
+@pytest.mark.parametrize("own", [False, True], ids=["a client given", "its own client"])
+def test_a_document_fetch_ends_at_its_deadline_whatever_the_server_does(monkeypatch, tmp_path, own):
+    """A server that sends part of the document and then holds the rest back: the fetch ends at its
+    deadline (FETCH_SECONDS), not when the server lets go or a read's own timeout (a whole step's,
+    DOCUMENT_TIMEOUT_SECONDS) runs out, and sends nothing on; over TLS, where the read waits inside
+    the TLS layer, through a client given and through fetch_document's own (make_client's transport,
+    which takes the fingerprints off). SealedLore's 24bf092, as DA Toolkit's d001471."""
+    import time
+
+    monkeypatch.setattr(tinfoil_v3, "FETCH_SECONDS", 0.5)
+    serving_ctx, trusting = _trusting(tmp_path)
+    listener = socket.create_server(("127.0.0.1", 0))
+    released = threading.Event()
+
+    def serve():
+        raw, _ = listener.accept()
+        with serving_ctx.wrap_socket(raw, server_side=True) as conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n" + b"{" * 10)
+            released.wait(8)                 # the rest held back
+    threading.Thread(target=serve, daemon=True).start()
+    url = f"https://127.0.0.1:{listener.getsockname()[1]}/.well-known/tinfoil-attestation"
+    client = None
+    if own:
+        real = tinfoil_direct.make_client
+        monkeypatch.setattr(tinfoil_direct, "make_client", lambda u, **kw: real(u, verify=trusting, **kw))
+    else:
+        client = httpx.Client(verify=trusting, follow_redirects=False, timeout=30)
+    started = time.monotonic()
+    try:
+        with pytest.raises(PrivateModeError, match="didn't arrive in time; nothing was sent"):
+            fetch_document(url, client=client)
+        assert time.monotonic() - started < 3
+    finally:
+        released.set()
+        listener.close()
+        if client is not None:
+            client.close()
+
+
+def test_a_client_used_again_after_a_fetch_reads_as_it_did(monkeypatch, tmp_path):
+    """The reads of a fetch are kept to its deadline only while it lasts: the same client's next
+    request on the same connection, the deadline long gone, reads as the client does."""
+    import time
+
+    monkeypatch.setattr(tinfoil_v3, "FETCH_SECONDS", 0.3)
+    serving_ctx, trusting = _trusting(tmp_path)
+    listener = socket.create_server(("127.0.0.1", 0))
+    served: list[int] = []
+
+    def serve():
+        raw, _ = listener.accept()
+        with serving_ctx.wrap_socket(raw, server_side=True) as conn:
+            data = b""
+            for _ in range(2):               # two requests, one connection kept alive
+                while b"\r\n\r\n" not in data:
+                    data += conn.recv(65536)
+                data = data.split(b"\r\n\r\n", 1)[1]
+                served.append(1)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+    threading.Thread(target=serve, daemon=True).start()
+    url = f"https://127.0.0.1:{listener.getsockname()[1]}/.well-known/tinfoil-attestation"
+    try:
+        with httpx.Client(verify=trusting, timeout=10) as client:
+            assert fetch_document(url, client=client) == b"{}"
+            time.sleep(0.4)                  # past the fetch's deadline
+            assert client.get(url).content == b"{}"
+        assert len(served) == 2
+    finally:
+        listener.close()
+
+
 async def test_an_attestation_is_kept_no_longer_than_its_own_deadline(fake):
     """Reused while under five minutes old and before the deadline the document names, whichever
     comes first: past its deadline, it is made again however recent."""

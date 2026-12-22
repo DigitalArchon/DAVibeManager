@@ -65,10 +65,11 @@ import asyncio
 import hashlib
 import os
 import time
+from contextlib import contextmanager
 from datetime import timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Iterator
 from urllib.parse import urlparse
 
 import httpx
@@ -152,10 +153,39 @@ def not_installed(folder: Path, problem: str) -> str:
             "falls back to the older attestation.")
 
 
+@contextmanager
+def reads_within(response: httpx.Response, deadline: float) -> Iterator[None]:
+    """While in it, each read of `response`'s connection waits no longer than the time left before
+    `deadline` (a time.monotonic instant): the client's own read timeout is a whole step's
+    (DOCUMENT_TIMEOUT_SECONDS), so a server that leaves a read hanging, or holds the end of the
+    stream back, would keep the fetch past it. Through the connection's network stream (httpcore's
+    `network_stream` extension, whose `read` takes the timeout for each read; TLS's included), with
+    no thread of its own; put back as it was after, for a client used again. Without one (a
+    stand-in transport), the reads are the transport's. (SealedLore's reads_within, 24bf092.)"""
+    stream = response.extensions.get("network_stream")
+    read = getattr(stream, "read", None)
+    if read is None:
+        yield
+        return
+
+    def within(max_bytes: int, timeout: float | None = None) -> bytes:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the deadline passed")
+        return read(max_bytes, timeout=left if timeout is None else min(timeout, left))
+
+    stream.read = within
+    try:
+        yield
+    finally:
+        del stream.read
+
+
 def fetch_document(url: str, *, client: httpx.Client | None = None) -> bytes:
     """The V3 document at `url`, fetched without the key through the app's own client: https only
     (the address and any redirect, which isn't followed), gzip or deflate at most, each step
-    DOCUMENT_TIMEOUT_SECONDS, the body within tinfoil_v3.MAX_DOCUMENT_BYTES and FETCH_SECONDS.
+    DOCUMENT_TIMEOUT_SECONDS, the body, its end included, within tinfoil_v3.MAX_DOCUMENT_BYTES and
+    FETCH_SECONDS: no read waits past the deadline (`reads_within`), whatever the server does.
     Blocking: the attestation's own thread."""
     if urlparse(url).scheme != "https":
         raise PrivateModeError(f"{netguard.shown(url)} isn't an https address; nothing was sent")
@@ -169,7 +199,8 @@ def fetch_document(url: str, *, client: httpx.Client | None = None) -> bytes:
             if response.status_code != 200:
                 raise PrivateModeError(f"Tinfoil's attestation document answered HTTP {response.status_code}; "
                                        "nothing was sent", response.status_code)
-            return tinfoil_v3.read_capped(response.iter_bytes(), deadline=deadline)
+            with reads_within(response, deadline):
+                return tinfoil_v3.read_capped(response.iter_bytes(), deadline=deadline)
     except (httpx.HTTPError, ProviderError) as exc:
         raise PrivateModeError(f"Tinfoil's attestation document couldn't be fetched: {relay_said(str(exc))}; "
                                "nothing was sent") from exc
