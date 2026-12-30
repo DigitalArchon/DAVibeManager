@@ -482,8 +482,9 @@ the app's own requests' as well as the assistant's, and **☰ → Sandbox activi
 Since December 2026 NanoGPT takes one thing out of each reply of a model RedPill serves, after it was
 signed: the price RedPill charged. The app works that price out on this computer, asking nobody, and
 puts it back in the bytes that came before comparing them. A price that gives them the signed hash
-proves that nothing else was changed, since the hash covers every byte; where none does, the check
-fails.
+proves that nothing else was changed, since the hash covers every byte. A reply changed in any other
+way never reads as verified: the check fails, or, where not every price could be tried in three seconds
+(most replies but the shortest), it reads as not verified.
 
 Hovering over a mark says what it means, what in it is the gateway's word, whether the reply's receipt
 was read (one marked by an earlier version may be verified without: nothing then says when it was

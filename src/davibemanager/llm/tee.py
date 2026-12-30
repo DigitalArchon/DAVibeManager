@@ -180,7 +180,7 @@ SHORTFALL_COSTS = {
         "a receipt's word that the model was verified rests on NanoGPT's relay."),
     "receipt keys expired": (
         "Receipt keys expired: the gateway's keyset names no time its keys hold until that can be read, so "
-        "its receipts aren't read and no reply is verified by one. (Keys past their time are refused.)"),
+        "its receipts aren't read, and no reply reads as verified. (Keys past their time are refused.)"),
     NO_GPU_EVIDENCE: (
         "No GPU evidence: none was offered, so no GPU was checked. For a model attested through RedPill's "
         "gateway, each reply's receipt carries the gateway's word that the model was verified."),

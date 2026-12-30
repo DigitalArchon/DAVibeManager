@@ -934,8 +934,8 @@ class Models:
         kept. "upstream" (upstream_view) is who ran the model, by RedPill's record, when Settings asks for it.
 
         With a "verified" or "signed" mark, "receipt": whether the reply's receipt was read under the attested
-        keys and held. A model attested itself is verified by its own key's signature without one, so the mark's
-        tooltip says which (DA Toolkit's review, Nov 2026).
+        keys and held, as it was for each since Dec 30 2026 (llm/tee.py check): a mark saved before may say
+        otherwise, and its tooltip then does.
 
         The outcome goes in the log; a reply that failed (not signed by the attested key, or not the text it
         signed) is said to the user, and its model attested again before its next request. One that couldn't
