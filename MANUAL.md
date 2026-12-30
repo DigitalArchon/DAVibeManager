@@ -273,8 +273,7 @@ with what was attested and what that leaves to someone's word (hover over the no
   for the app's number, but the gateway's quote doesn't commit to it, so it also says "GPUs not tied
   to the quote": they may be another machine's. A model whose own attestation NanoGPT can't give for
   the app's number (one relayed from Chutes for another, or one that took too long) is attested
-  through that gateway alone, with "no GPU evidence" too, and a reply of it counts as verified only
-  with a receipt that holds: one without is marked not verified.
+  through that gateway alone, with "no GPU evidence" too.
 - **Each instance**, for models Chutes answers (several Kimi, GLM and Gemma ones), each with its own
   GPUs, for the app's number. Chutes signs no replies, so nothing shows which instance answered:
   NanoGPT routes each request, and a model may be served elsewhere when its provider is busy. Where
@@ -291,21 +290,19 @@ have a private version, which is attested its own way.
 After each reply has reached the assistant, the app fetches the record NanoGPT keeps of it, signed by
 an attested key, and checks it is for the exact text that came back. (Since December 2026 NanoGPT takes
 the price RedPill charged out of each reply after it was signed: the app works that price out, asking
-nobody, and puts it back first, which proves nothing else was changed.) Where the gateway kept a signed
-receipt, that too: for the same reply, served after this request was sent (so not an earlier reply
+nobody, and puts it back first, which proves nothing else was changed.) It checks the gateway's signed
+receipt too: for the same reply, served after this request was sent (so not an earlier reply
 handed back), and saying the machine the reply came from was verified. That last part is the
-gateway's word. The receipt's time is held to this computer's clock, give or take five minutes, so a
+gateway's word. A reply whose record comes with no receipt is marked not verified. The receipt's time is held to this computer's clock, give or take five minutes, so a
 clock that is far out makes replies fail their check. The app's own requests to a TEE model are checked the same way: a second opinion, the
 summary of what's new in an update, the review of an app you import, and a picture described for the
 assistant. **☰ → Sandbox activity** lists them beside the assistant's requests and marks each: **TEE
 verified**; **TEE signed, text not compared** (NanoGPT rebuilds that model's replies); **TEE ⚠ reply
 not verified** (no record of it could be read, or NanoGPT changed it and whether that was only the price
-couldn't be told, so nothing shows it came from the attested enclave);
+couldn't be told, or its record came with no receipt, so nothing shows it came from the attested enclave);
 or **TEE ⚠ check failed**: the reply doesn't match its record. Then the app says so, once for as long
 as that model's replies keep failing, and attests the model again before anything more goes to it.
-Hovering over a mark says what it means, what in it is the gateway's word, whether the reply's receipt
-was read (a model attested by its own key is verified by that key's signature, with a receipt or
-without), and that what was sent passed NanoGPT in the clear. The check never holds up or changes what
+Hovering over a mark says what it means, what in it is the gateway's word, and that what was sent passed NanoGPT in the clear. The check never holds up or changes what
 the assistant, or you, are given. Chutes signs no replies, so a reply it answers is marked not verified; one RedPill's gateway
 answers instead is checked as any other.
 

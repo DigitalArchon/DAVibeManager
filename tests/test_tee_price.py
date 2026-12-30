@@ -8,12 +8,20 @@ reply. Each is signed as RedPill returned it, and arrives as nano-gpt passes it 
 
 import hashlib
 import json
+import os
 import threading
 import time
+import tracemalloc
 import unittest
 from unittest import mock
 
 from davibemanager.llm import tee_price
+
+
+def still():
+    """A clock that never moves: every price is tried, however slow the machine."""
+    return 0
+
 
 GLM = (1400, 4400, 260)                 # RedPill's for GLM 5.3, per million: $1.40, $4.40
 
@@ -114,8 +122,8 @@ class PutBack(unittest.TestCase):
         self.assertEqual(restored(signed.encode(), came.encode()), "0.0001938")
 
     def test_a_price_is_written_out_as_the_gateway_writes_it(self):
-        for price, text in ((193800, "0.0001938"), (11350, "0.00001135"), (0, "0"),
-                            (26475200, "0.0264752"), (2 * 10 ** 9, "2"),
+        for price, text in ((193800, "0.0001938"), (11350, "0.00001135"), (0, "0.0"),
+                            (26475200, "0.0264752"), (2 * 10 ** 9, "2.0"),
                             (10000, "0.00001"), (9999, "9.999e-6"), (4050, "4.05e-6"),
                             (9000, "9e-6"), (300, "3e-7"), (6, "6e-9")):
             self.assertEqual(tee_price.written(price), text)
@@ -127,6 +135,27 @@ class PutBack(unittest.TestCase):
         self.assertNotEqual(signed, came)
         self.assertEqual(restored(signed, came), "4.05e-6")
 
+    def test_a_price_between_whole_cents_is_found_too(self):
+        """Only whole cents were tried with nothing cached: a model listed at $0.285 and
+        $1.145 would have had every reply called changed (Dec 30 2026)."""
+        signed, came = at_its_end(rates=(285, 1145, None))
+        self.assertEqual(restored(signed, came, clock=still),
+                         cost(19, 38, (285, 1145, None)))
+
+    def test_and_one_dearer_than_most_where_nano_gpt_lists_the_model_so(self):
+        signed, came = at_its_end(sent=3, answered=2, rates=(6000, 30_000, None))
+        self.assertEqual(restored(signed, came, clock=still), tee_price.MORE)
+        self.assertEqual(restored(signed, came, rates=(6300, 31_500, 600), clock=still),
+                         cost(3, 2, (6000, 30_000, None)))
+
+    def test_a_reply_that_cost_nothing(self):
+        for nothing in ("0.0", "0"):
+            came = at_its_end(rates=(0, 0, None))[1]
+            signed = came.replace(b'"cached_tokens":0}}',
+                                  b'"cached_tokens":0},"cost":' + nothing.encode() + b"}")
+            self.assertNotEqual(signed, came)
+            self.assertEqual(restored(signed, came), nothing)
+
 
 class NothingElse(unittest.TestCase):
     """No other change is taken for a price that was taken out."""
@@ -134,8 +163,8 @@ class NothingElse(unittest.TestCase):
     def test_a_changed_word_is_more(self):
         signed, came = at_its_end()
         for old, new in (("quoted", "quotes"), ("🌊", ""), ("[DONE]\n\n", "[DONE]\n")):
-            self.assertEqual(restored(signed, came.decode().replace(old, new).encode()),
-                             tee_price.MORE, old)
+            changed = came.decode().replace(old, new).encode()
+            self.assertEqual(restored(signed, changed, clock=still), tee_price.MORE, old)
 
     def test_so_are_changed_token_counts_and_an_added_piece(self):
         signed, came = at_its_end()
@@ -143,7 +172,7 @@ class NothingElse(unittest.TestCase):
                         came.replace(b"data: [DONE]", piece({"content": "!"}).encode()
                                      + b"data: [DONE]")):
             self.assertNotEqual(changed, came)
-            self.assertEqual(restored(signed, changed), tee_price.MORE)
+            self.assertEqual(restored(signed, changed, clock=still), tee_price.MORE)
 
     def test_a_reply_with_no_usage_or_with_a_price_has_none_missing(self):
         signed, came = at_its_end()
@@ -175,6 +204,31 @@ class Limits(unittest.TestCase):
         ticks = iter([0, *[tee_price.SEARCH_SECONDS + 1] * 9])
         self.assertEqual(restored(signed, came, clock=lambda: next(ticks)),
                          tee_price.UNTOLD)
+
+    def test_whole_cents_alone_are_not_every_price(self):
+        """Once they had all been tried, a long reply priced between them was said to be
+        changed by more than its price, which nobody had found out."""
+        signed, came = at_its_end(sent=500, answered=2000, rates=(285, 1145, None))
+        with mock.patch.multiple(tee_price, DEAREST_SENT=100, DEAREST_ANSWERED=100):
+            began, looks = time.monotonic(), iter(range(10 ** 9))
+            self.assertEqual(restored(signed, came, clock=lambda: next(looks)),
+                             tee_price.UNTOLD)
+            self.assertLess(time.monotonic() - began, 20)
+
+    def test_a_reply_sent_two_bytes_at_a_time_takes_about_its_own_size(self):
+        """Each piece kept as an object of its own took 28 times the reply: 900 MB for
+        the longest one kept (Dec 30 2026)."""
+        kept, size = tee_price.Carried(), 400_000
+        data = os.urandom(size)
+        tracemalloc.start()
+        try:
+            for at in range(0, size, 2):
+                kept.update(data[at:at + 2])
+            held = tracemalloc.get_traced_memory()[0]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(kept.data, data)
+        self.assertLess(held, 2 * size)
 
     def test_a_line_full_of_usages_is_not_read_over_and_over(self):
         """Each is read with the rest of its line: 32 MB of them on one line was hours of

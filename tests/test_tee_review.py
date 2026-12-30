@@ -301,9 +301,8 @@ async def test_an_attestation_that_doesnt_end_is_given_up_and_nothing_sent(monke
 # --- what a reply's mark claims of its receipt (DA Toolkit 5b8bcb4) ------------------------------
 
 
-def test_a_reply_says_whether_its_receipt_was_read_and_held():
-    """A model attested itself is verified by its own key's signature, with a receipt or without
-    (SealedLore's rule): what was read is said with the mark, for its tooltip."""
+def test_a_reply_verified_had_its_receipt_read_and_held():
+    """Which the mark carries (`ReplyCheck.receipt`): a reply saved before Dec 30 2026 may say there was none."""
     from test_tee import SENT, receipt_client, streamed
 
     with_one = receipt_client(tied="statement")
@@ -312,14 +311,6 @@ def test_a_reply_says_whether_its_receipt_was_read_and_held():
     mark = with_one.check_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
     assert mark == "verified" and mark.receipt is True and type(str(mark)) is str
     assert with_one.check("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(), name_upstream=True).receipt is True
-    without = receipt_client(tied="statement", with_receipt=False)
-    found = without.check("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
-    assert (found.mark, found.receipt) == ("verified", False)          # verified all the same
-    mark = without.check_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
-    assert mark == "verified" and mark.receipt is False
-    assert without.check("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(), name_upstream=True).receipt is False
-    unread = receipt_client(tied="none")                               # a receipt came, with no keys kept to read it by
-    assert unread.check("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed()).receipt is False
     rebuilt = receipt_client("TEE/gemma-4-31b-it", tied="statement")
     found = rebuilt.check("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(b"other bytes"))
     assert (found.mark, found.receipt) == ("signed", True)
@@ -331,7 +322,7 @@ async def test_the_reply_events_mark_says_whether_a_receipt_was_read(tmp_path):
     from test_tee import STREAM, _ask_through_gateway, _stream_of, _tee_models
 
     for server, receipt, expected in ((dict(tied="statement"), "rcpt-1", ("verified", True)),
-                                      (dict(tied="statement", with_receipt=False), "rcpt-1", ("verified", False)),
+                                      (dict(tied="statement", with_receipt=False), "rcpt-1", ("unchecked", None)),
                                       (dict(), None, ("unchecked", None))):
         seen, told, logged = [], [], []
         models, prov = _tee_models(seen, told, logged, **server)
@@ -353,7 +344,7 @@ async def test_the_engines_row_keeps_whether_a_receipt_was_read(env, with_receip
     _tee_reviewer(engine, [], tied="statement", with_receipt=with_receipt)
     await engine._review(prompts.REVIEW_PROMPT, "ls", "second_opinion")
     (done,) = await _settled(engine, "review", 1)
-    assert done["tee"] == "verified" and done["tee_receipt"] is with_receipt
+    assert (done["tee"], done.get("tee_receipt")) == (("verified", True) if with_receipt else ("unchecked", None))
 
 
 # --- an attestation belongs to its provider's address and key (DA Toolkit 18de910, 4317f61) ------

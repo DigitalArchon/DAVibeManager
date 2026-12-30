@@ -188,10 +188,14 @@ def test_a_bound_quote_intel_and_nvidia_vouch_for_is_attested_its_receipt_keys_n
     # No gateway report: the machine whose key signs, not known to be a gateway.
     assert result.attested == "enclave" and result.to_dict()["attested"] == "enclave"
     assert "Whether that machine runs the model itself" in what_was_attested(result)
-    # Its reply is signed by the attested key, for the bytes that came: with none to compare, nothing is said.
-    assert client.verify_reply("req_1", body_hash=streamed()) is True
+    # Its reply is signed by the attested key, for the bytes that came: with no receipt, or none to compare,
+    # nothing is said.
+    with pytest.raises(ProviderError, match="no receipt"):
+        client.verify_reply("req_1", body_hash=streamed())
+    whole = receipt_client()
+    assert whole.verify_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed()) is True
     with pytest.raises(ProviderError, match="didn't arrive whole"):
-        client.verify_reply("req_1")
+        whole.verify_reply("req_9", sent_at=SENT, receipt_id="rcpt-1")
 
 
 def test_a_nonce_merely_echoed_back_is_refused():
@@ -1272,8 +1276,6 @@ def test_a_keyset_the_quote_binds_itself_is_taken_and_one_tied_neither_way_is_no
     assert result.attested == "gateway", "the keyset is the gateway's"
     loose = receipt_client(tied="none")
     assert loose.keyset is None
-    # Still signed by the attested key, for these bytes: the receipt goes unread.
-    assert loose.check_reply("req_9", sent_at=SENT, body_hash=streamed()) == "verified"
 
 
 def test_a_stream_just_ended_waits_for_its_receipt(monkeypatch):
@@ -1320,9 +1322,6 @@ def test_a_receipt_with_no_time_its_request_was_sent_is_unchecked():
     client = receipt_client()
     with pytest.raises(ProviderError, match="request was sent isn't known"):
         client.check_reply("req_9", receipt_id="rcpt-1", body_hash=streamed())
-    # Nothing to date: a record with no receipt reads as before.
-    bare = receipt_client(with_receipt=False)
-    assert bare.check_reply("req_9", body_hash=streamed()) == "verified"
 
 
 async def test_a_stream_is_dated_by_when_its_request_went_and_its_receipt_held_to_it(tmp_path):
@@ -1415,7 +1414,10 @@ def test_a_reply_whose_price_nano_gpt_took_out_is_verified_with_it_put_back():
         assert other.check_reply("req_9", altered=True, **came(PRICE_TAKEN_OUT)) == "failed"
 
 
-def test_a_reply_changed_in_any_other_way_fails_whatever_nano_gpt_says():
+def test_a_reply_changed_in_any_other_way_fails_whatever_nano_gpt_says(monkeypatch):
+    from davibemanager.llm import tee_price
+
+    monkeypatch.setattr(tee_price, "SEARCH_SECONDS", 60)         # every price is tried, however slow the machine
     client = receipt_client(stream=SIGNED_STREAM)
     for changed in (PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"'), PRICE_TAKEN_OUT + b"\n",
                     PRICE_TAKEN_OUT.replace(b'"total_tokens":57', b'"total_tokens":58')):
@@ -1538,38 +1540,47 @@ def test_the_gateway_stands_in_for_a_model_whose_own_evidence_was_relayed():
         receipt_client(aci="400", plain=lambda nonce: (200, RELAYED))
 
 
-def test_through_the_gateway_alone_a_reply_without_a_receipt_is_not_verified():
-    """The gateway's signature says only that the reply passed through it; the receipt is its word that the
-    model's own enclave answered. A record with no receipt was "verified" all the same, as for a model attested
-    itself (SealedLore's test, dd39efc)."""
-    bare = receipt_client(aci="bound", plain=lambda nonce: (200, RELAYED), with_receipt=False)
-    assert bare.attest().shortfalls == ["no GPU evidence", OWN_ENCLAVE_UNCHECKED]
+# How the keys that sign receipts come to be known: the gateway's own report, a quote that binds them, or
+# published beside a key the quote binds; and through the gateway alone.
+KEYS_KNOWN = {"report": {"aci": "bound"}, "statement": {"tied": "statement"}, "published": {"tied": "e2ee"},
+              "alone": {"aci": "bound", "plain": lambda nonce: (200, RELAYED)}}
+
+
+@pytest.mark.parametrize("known", KEYS_KNOWN.values(), ids=KEYS_KNOWN)
+def test_leaving_a_replys_receipt_out_never_reads_better_than_sending_it(known):
+    """The receipt is what dates a reply, and says that the model's machine was verified. An earlier reply handed
+    back, or one whose machine wasn't verified, failed with its receipt and was "verified" with it cut, but for a
+    model attested through the gateway alone (until Dec 30 2026; SealedLore 4f3d47d1)."""
+    def mark(body=STREAM, **server):
+        try:
+            return str(receipt_client(**known, **server).check_reply(
+                "req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(body)))
+        except ProviderError as exc:
+            assert "no receipt" in str(exc)
+            return "unchecked"
+
+    assert mark() == "verified"
+    for bad in ({"served_at": int(SENT) - 86_400}, {"upstream": "failed"}):
+        assert mark(**bad) == "failed"
+        assert mark(**bad, with_receipt=False) == "unchecked"
+    assert mark(with_receipt=False) == "unchecked"
+    # what the record itself shows false still fails, receipt or none
+    assert mark(b"other bytes", with_receipt=False) == "failed"
+
+
+def test_a_receipt_no_attested_key_can_be_held_to_is_no_receipt():
+    """The keyset is tied to nothing, or names no time it holds until (`_take_keyset`)."""
+    for server in ({"tied": "none"}, {"tied": "statement", "not_after": "undated"},
+                   {"aci": "bound", "not_after": "undated", "plain": lambda nonce: (200, RELAYED)}):
+        unread = receipt_client(**server)
+        assert unread.keyset is None
+        with pytest.raises(ProviderError, match="no attested key signs receipts"):
+            unread.check_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
+    assert "receipt keys expired" in receipt_client(tied="statement", not_after="undated").attest().shortfalls
+    # nor is a model whose replies can't be compared any the better for it
+    rebuilt = receipt_client("TEE/gemma-4-31b-it", tied="statement", with_receipt=False)
     with pytest.raises(ProviderError, match="no receipt"):
-        bare.check_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
-    # nor with a keyset too loose to read one under (it names no time it holds until): the receipt that came
-    # isn't read, so it is no one's word that counts
-    loose = receipt_client(aci="bound", not_after="undated", plain=lambda nonce: (200, RELAYED))
-    assert loose.keyset is None and "receipt keys expired" in loose.attest().shortfalls
-    with pytest.raises(ProviderError, match="no receipt"):
-        loose.check_reply("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed())
-    # A model attested itself needs none: its own key signed the reply.
-    itself = receipt_client(with_receipt=False)
-    assert not itself.receipt_required
-    assert itself.check_reply("req_9", sent_at=SENT, body_hash=streamed()) == "verified"
-
-
-def test_the_receipt_rule_is_cleared_when_the_model_is_attested_again(instances):
-    """Attested through the gateway alone once, then its own report holds (Chutes' instances, this time): the
-    rule is the gateway-alone attestation's, not the model's for good."""
-    asked: list[str] = []
-
-    def plain(nonce):
-        asked.append(nonce)
-        return (200, RELAYED) if len(asked) == 1 else (200, instances.body(nonce))
-    client = receipt_client(model="TEE/glm-5.1", aci="bound", plain=plain)
-    assert client.receipt_required
-    client.attest()
-    assert client.instances and not client.receipt_required
+        rebuilt.check_reply("req_9", sent_at=SENT, body_hash=streamed())
 
 
 def test_a_slow_attestation_is_asked_again_with_a_new_nonce_then_the_gateway_stands_in():
@@ -1708,18 +1719,25 @@ async def test_a_tee_reply_is_checked_to_its_exact_bytes_once_it_has_gone_on(tmp
     assert not [d for kind, d in told if kind == "toast" and d.get("level") == "error"]
 
 
-async def test_a_reply_whose_price_nanogpt_took_out_is_verified_and_one_changed_otherwise_fails(tmp_path):
+async def test_a_reply_whose_price_nanogpt_took_out_is_verified_and_one_changed_otherwise_fails(tmp_path, monkeypatch):
     """As NanoGPT passes on every reply RedPill serves since Dec 2026: what RedPill charged, taken out of its
     usage after it was signed, and a header saying so. Each read "failed" and had its model attested again
-    before the next request (DA Assistant's fix, Dec 26 2026)."""
-    for number, (stream, found) in enumerate([(PRICE_TAKEN_OUT, "verified"),
-                                              (PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"'), "failed")]):
+    before the next request (DA Assistant's fix, Dec 26 2026). Where not every price could be tried, the header
+    is what tells "not verified" from "failed"."""
+    from davibemanager.llm import tee_price
+
+    monkeypatch.setattr(tee_price, "SEARCH_SECONDS", 60)         # every price is tried, however slow the machine
+    changed = PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"')
+    untold = changed + b": " + b"x" * tee_price.AFTER_USAGE_MOST_BYTES + b"\n\n"
+    for number, (stream, says, found) in enumerate([
+            (PRICE_TAKEN_OUT, "sanitized", "verified"), (changed, "sanitized", "failed"),
+            (untold, "sanitized", "unchecked"), (untold, None, "failed")]):
         seen, told, logged = [], [], []
         models, prov = _tee_models(seen, told, logged, stream=SIGNED_STREAM)
-        factory, asked = _stream_of(stream, altered="sanitized")
+        factory, asked = _stream_of(stream, altered=says)
         said, log = await _ask_through_gateway(tmp_path / str(number), models, prov, factory, times=2)
         assert [e["tee"] for e in log if e["kind"] == "tee_reply"] == [found, found]
-        assert len(attested(seen)) == (1 if found == "verified" else 2)
+        assert len(attested(seen)) == (2 if found == "failed" else 1)
         assert bool([d for kind, d in told if kind == "toast" and d.get("level") == "error"]) is (found == "failed")
 
 
@@ -2275,8 +2293,8 @@ def test_a_model_chutes_serves_is_never_looked_up(no_records_kept, instances):
 def test_a_session_named_by_a_receipt_not_read_is_never_looked_up(no_records_kept):
     seen: list = []
     client = receipt_client(tied="none", session=TINFOIL, seen=seen)
-    found = client.check("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(), name_upstream=True)
-    assert found.mark == "verified" and "wasn't read under the attested keys" in found.upstream.note
+    with pytest.raises(ProviderError, match="no attested key signs receipts"):
+        client.check("req_9", sent_at=SENT, receipt_id="rcpt-1", body_hash=streamed(), name_upstream=True)
     assert redpill_asked(seen) == []
 
 
