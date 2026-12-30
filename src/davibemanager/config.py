@@ -272,7 +272,7 @@ MODEL_PRESETS: tuple[dict, ...] = (
              "opinions too. Screenshots are described to it by private DeepSeek V4.1 Flash, sealed the same way. Paid "
              "per use.",
      "settings": {"builder_model": PRIVATE_MODEL, "builder_small_model": "",
-                  "builder_vision_model": "private/deepseek-v4-1-flash"},
+                  "builder_vision_model": "private/deepseek-v4-1-flash-1214"},
      "review_model": PRIVATE_MODEL},
     {"id": "claude", "service": "nanogpt", "label": "Claude Opus 5.5",
      "note": "The strongest, especially for building apps. Paid per use; NanoGPT passes what it sees to Anthropic.",

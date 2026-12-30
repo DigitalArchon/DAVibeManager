@@ -198,7 +198,7 @@ test("the assistant's usual models follow its provider's service, and it can run
   priv.dispatchEvent(new page.w.Event("change", { bubbles: true }));
   await settle(page);
   assert.deepEqual(posts(page, "/api/settings").at(-1), { builder_model: "private/glm-5-3", builder_small_model: "",
-    builder_vision_model: "private/deepseek-v4-1-flash", review_model: "NanoGPT|private/glm-5-3" });
+    builder_vision_model: "private/deepseek-v4-1-flash-1214", review_model: "NanoGPT|private/glm-5-3" });
   const runsOn = [...page.d.querySelectorAll("#panel-body select")].find((s) => [...s.options].some((o) => o.value === "Anthropic"));
   runsOn.value = "Anthropic";
   runsOn.dispatchEvent(new page.w.Event("change", { bubbles: true }));

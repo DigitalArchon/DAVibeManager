@@ -1151,7 +1151,7 @@ async function runRequest(r) {
 
 // ---- an offer to build: the app's own words on what it costs, and how big a change it might be
 
-const MODEL_NAME = { "z-ai/glm-5.3": "GLM 5.3", "z-ai/glm-5.3-flash": "GLM 5.3 Flash", "private/glm-5-3": "private GLM 5.3", "private/deepseek-v4-1-flash": "private DeepSeek V4.1 Flash", "anthropic/claude-opus-5.5": "Claude Opus 5.5" };
+const MODEL_NAME = { "z-ai/glm-5.3": "GLM 5.3", "z-ai/glm-5.3-flash": "GLM 5.3 Flash", "private/glm-5-3": "private GLM 5.3", "private/deepseek-v4-1-flash": "private DeepSeek V4.1 Flash", "private/deepseek-v4-1-flash-1214": "private DeepSeek V4.1 Flash", "anthropic/claude-opus-5.5": "Claude Opus 5.5" };
 const SIZE_TEXT = {
   simple: ["A simple fix", "a few lines in one or two places."],
   significant: ["A significant modification", "several files, or a new part of the app."],
@@ -2984,7 +2984,7 @@ function settingsPanel() {
       // chosen before the preset had a private model that sees (0.1.0b8): picking it again does nothing, it's already picked
       preset === "private" && !s.builder_vision_model ? h("div", { class: "warnbox small" },
         "Nothing describes its screenshots to it, so it can't see them: you chose it before there was a private model that sees. ",
-        h("button", { class: "small", onclick: () => save({ builder_vision_model: "private/deepseek-v4-1-flash" }, "Private DeepSeek V4.1 Flash describes its screenshots now, sealed the same way.") },
+        h("button", { class: "small", onclick: () => save({ builder_vision_model: "private/deepseek-v4-1-flash-1214" }, "Private DeepSeek V4.1 Flash describes its screenshots now, sealed the same way.") },
           "Have private DeepSeek V4.1 Flash describe them")) : null,
       radio("am", "custom", preset, "Something else", null, () => { customBox.classList.remove("hidden"); }),
       customBox,
