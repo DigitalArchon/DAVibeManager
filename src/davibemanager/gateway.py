@@ -117,7 +117,9 @@ def upstream_refusal(model: str, e: BaseException, provider: str, answering: boo
     name = provider or "the provider"
     words = shown_error(e)              # the provider's own words labelled, on one line, cut short
     said = f"{model}: {words}"
-    if isinstance(e, ModelRetired):
+    # nor a private model answered as another: asked again, NanoGPT pauses Private Mode on the whole account
+    # (llm/private_mode.py not_again), and Claude Code asks up to ten times
+    if isinstance(e, ModelRetired) or getattr(e, "final", False):
         return Refused(400, said, "invalid_request_error")
     if status == 402:
         return Refused(402, f"{model}: your {name} balance is too low for this request, so it wasn't run. Top it up, "

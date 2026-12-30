@@ -826,3 +826,42 @@ def test_with_no_home_at_all_a_private_models_attestation_fails_saying_so(tmp_pa
     assert said.startswith("refused: the private model's enclave couldn't be attested: could not determine the home "
                            "directory"), said
     assert said.endswith("nothing was sent") and not list(tmp_path.iterdir())     # no "~" folder made where it ran
+
+
+# NanoGPT refuses a private reply that came from another model than the one it authorised, and pauses Private Mode on the
+# whole account after a few (live, Dec 30 2026, in these words)
+PAUSED = ('{"error":{"message":"Private Mode is paused for this account after repeated responses for a different model '
+          'than the one authorized. Please retry later.","type":"invalid_request_error","code":'
+          '"private_model_mismatch_paused"}}')
+
+
+@pytest.mark.parametrize(("status", "body", "said"), [
+    (429, PAUSED, "has paused Private Mode on your account"),
+    (502, PAUSED.replace("_paused", ""), "was answered as another model")])
+async def test_a_private_model_answered_as_another_is_final_and_says_what_to_do(status, body, said):
+    """Asking again is what brings the pause on, so the refusal says that it is final, whatever its status."""
+    relay = Relay(replies=[(status, body)])
+    with pytest.raises(PrivateModeError, match=said) as e:
+        await collect(relay.client())
+    assert e.value.final and e.value.status_code == status and len(relay.requests) == 1
+    relay = Relay(preflight_status=status, preflight_text=body)
+    with pytest.raises(PrivateModeError, match=said) as e:
+        await collect(relay.client())
+    assert e.value.final and not relay.requests and len(relay.preflights) == 1
+
+
+@pytest.mark.parametrize("body", ["", "Busy", "[1]", '{"error":"Busy"}', '{"error":{"code":5}}', "[" * 5000])
+async def test_any_other_refusal_of_the_relay_may_be_asked_again(body):
+    with pytest.raises(PrivateModeError) as e:
+        await collect(Relay(replies=[(503, body)]).client())
+    assert not e.value.final
+
+
+def test_the_assistant_is_told_not_to_ask_again_for_a_private_model_answered_as_another():
+    """Up to ten more requests for it, and NanoGPT pauses Private Mode on the whole account."""
+    from davibemanager.gateway import upstream_refusal
+    for status, final in ((429, True), (502, True), (429, False), (502, False)):
+        error = PrivateModeError("Private Mode request failed", status, PAUSED)
+        error.final = final
+        told = upstream_refusal("private/glm-5-3", error, "NanoGPT")
+        assert told.retry is not final and (told.status == 400) is final, (status, final)

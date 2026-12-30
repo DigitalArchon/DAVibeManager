@@ -125,6 +125,7 @@ KIMI_MAX_TOKENS_AT_MAX = 65_536
 
 class PrivateModeError(Exception):
     through_enclave = False     # a refusal carrying the enclave's nonce: it may have run, so never sent again
+    final = False               # one that asking again would only make worse (`not_again`), whatever its status
 
     def __init__(self, message: str, status_code: int | None = None, body: str = ""):
         super().__init__(message)
@@ -144,6 +145,32 @@ class ModelRetired(PrivateModeError):
         self.model = model
         self.service = service
         self.offered = [m for m in offered if m != model]
+
+
+# The code of the relay's refusal while it has Private Mode paused on an account, every private/ model with it: one that
+# was asked for kept being answered as another (SealedLore, live, Dec 30 2026: DeepSeek V4.1 Flash, which was being
+# replaced).
+MISMATCH_PAUSED = "private_model_mismatch_paused"
+
+
+def not_again(body: str) -> str:
+    """Why a refusal the relay wrote so is not to be asked again, whatever its status, with what to do; "" for any
+    other. NanoGPT refuses a reply that came from another model than the one it authorised, and pauses Private Mode on
+    the whole account after a few: asking again after each, as after any 429 or 502, is what brings that on."""
+    try:
+        error = loads(body or "").get("error")
+        code = str(error.get("code") or "")
+    except (ValueError, AttributeError):
+        return ""
+    if code == MISMATCH_PAUSED:
+        return ("NanoGPT has paused Private Mode on your account for a while, every private/ model with it, because one "
+                "that was asked for kept being answered as another. Choose another model in place of that one, and wait "
+                "some minutes")
+    if "model_mismatch" in code:
+        return ("the private model asked for was answered as another model, so NanoGPT refused the reply. It may have "
+                "been replaced: choose another private model. Asking again would have NanoGPT pause Private Mode on "
+                "your account")
+    return ""
 
 
 def relay_said(text: str, limit: int = 200) -> str:
@@ -656,8 +683,11 @@ class PrivateModeClient:
             # Every path's backstop (a model retired since the list was read): say why, not
             # just that it was refused.
             await self.check_offered(model, fresh=True, status_code=resp.status_code, body=resp.text)
-            raise PrivateModeError(f"NanoGPT refused the Private Mode request (HTTP {resp.status_code}): "
-                                   f"{relay_said(resp.text, 300)}", resp.status_code, resp.text)
+            why = not_again(resp.text)
+            refused = PrivateModeError(f"NanoGPT refused the Private Mode request (HTTP {resp.status_code}): "
+                                       f"{why or relay_said(resp.text, 300)}", resp.status_code, resp.text)
+            refused.final = bool(why)
+            raise refused
         try:
             data = loads(resp.content)
         except ValueError as e:
@@ -735,8 +765,11 @@ class PrivateModeClient:
                 if resp.status_code >= 400:
                     text = (await resp.aread()).decode(errors="replace")
                     # written by NanoGPT's relay, not the enclave: never sealed, so said as that, and short
-                    error = PrivateModeError(f"Private Mode request failed (HTTP {resp.status_code}); NanoGPT's "
-                                             f"relay said (unauthenticated): {relay_said(text)}", resp.status_code, text)
+                    why = not_again(text)
+                    error = PrivateModeError(f"Private Mode request failed (HTTP {resp.status_code})"
+                                             + (f": {why}" if why else "; NanoGPT's relay said (unauthenticated): "
+                                                                       f"{relay_said(text)}"), resp.status_code, text)
+                    error.final = bool(why)
                     # unless it carries the enclave's nonce: it came back the encrypted way, so the request may have
                     # run, and been paid for (the proxy's isMissingEncryptedBodyHeaderResponse won't resend it)
                     error.through_enclave = RESPONSE_NONCE_HEADER in resp.headers
