@@ -289,7 +289,9 @@ The Tinfoil-hosted TEE models are refused: NanoGPT can't attest them for a fresh
 have a private version, which is attested its own way.
 
 After each reply has reached the assistant, the app fetches the record NanoGPT keeps of it, signed by
-an attested key, and checks it is for the exact text that came back; where the gateway kept a signed
+an attested key, and checks it is for the exact text that came back. (Since December 2026 NanoGPT takes
+the price RedPill charged out of each reply after it was signed: the app works that price out, asking
+nobody, and puts it back first, which proves nothing else was changed.) Where the gateway kept a signed
 receipt, that too: for the same reply, served after this request was sent (so not an earlier reply
 handed back), and saying the machine the reply came from was verified. That last part is the
 gateway's word. The receipt's time is held to this computer's clock, give or take five minutes, so a
@@ -297,7 +299,8 @@ clock that is far out makes replies fail their check. The app's own requests to 
 summary of what's new in an update, the review of an app you import, and a picture described for the
 assistant. **☰ → Sandbox activity** lists them beside the assistant's requests and marks each: **TEE
 verified**; **TEE signed, text not compared** (NanoGPT rebuilds that model's replies); **TEE ⚠ reply
-not verified** (no record of it could be read, so nothing shows it came from the attested enclave);
+not verified** (no record of it could be read, or NanoGPT changed it and whether that was only the price
+couldn't be told, so nothing shows it came from the attested enclave);
 or **TEE ⚠ check failed**: the reply doesn't match its record. Then the app says so, once for as long
 as that model's replies keep failing, and attests the model again before anything more goes to it.
 Hovering over a mark says what it means, what in it is the gateway's word, whether the reply's receipt

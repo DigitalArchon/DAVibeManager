@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import struct
 import time
@@ -130,7 +131,7 @@ def tee_server(
                 },
             )
         if "/tee/signature/" in url:
-            text = "aa:bb"
+            text = "aa:" + hashlib.sha256(STREAM).hexdigest()
             signature = sign(personal_hash(text.encode()), signer, 12345).hex()
             return httpx.Response(
                 200, json={"text": text, "signature": signature, "signing_address": address}
@@ -187,7 +188,10 @@ def test_a_bound_quote_intel_and_nvidia_vouch_for_is_attested_its_receipt_keys_n
     # No gateway report: the machine whose key signs, not known to be a gateway.
     assert result.attested == "enclave" and result.to_dict()["attested"] == "enclave"
     assert "Whether that machine runs the model itself" in what_was_attested(result)
-    assert client.verify_reply("req_1") is True
+    # Its reply is signed by the attested key, for the bytes that came: with none to compare, nothing is said.
+    assert client.verify_reply("req_1", body_hash=streamed()) is True
+    with pytest.raises(ProviderError, match="didn't arrive whole"):
+        client.verify_reply("req_1")
 
 
 def test_a_nonce_merely_echoed_back_is_refused():
@@ -1373,9 +1377,72 @@ def test_a_receipt_lookup_waits_on_its_status_not_its_words(monkeypatch):
 def test_a_reply_whose_bytes_cant_be_compared_is_signed_not_verified():
     client = receipt_client()
     assert client.check_reply("req_9", sent_at=SENT, body_hash=streamed()) == "verified"
-    assert client.check_reply("req_9", sent_at=SENT) == "signed", "no bytes to compare"
-    assert client.verify_reply("req_9", sent_at=SENT) is True
+    for model in ("TEE/gemma-4-31b-it", "tee/Gemma-4-31b-it"):          # however it is written
+        rebuilt = receipt_client(model=model)
+        assert rebuilt.check_reply("req_9", sent_at=SENT, body_hash=streamed(b"rebuilt")) == "signed"
+        assert rebuilt.verify_reply("req_9", sent_at=SENT, body_hash=streamed(b"rebuilt")) is True
     assert receipt_client(upstream="failed").verify_reply("req_9", sent_at=SENT, body_hash=streamed()) is False
+
+
+# A reply as RedPill's gateway signs it, what it charged at the end of its `usage`, and as nano-gpt
+# passes it on since Dec 2026: that taken out.
+SIGNED_STREAM = STREAM.replace(
+    b"data: [DONE]", b'data: {"id":"req_9","choices":[],"usage":{"prompt_tokens":19,"completion_tokens":38,'
+    b'"total_tokens":57,"cost":0.0001938}}\n\ndata: [DONE]')
+PRICE_TAKEN_OUT = SIGNED_STREAM.replace(b',"cost":0.0001938', b"")
+
+
+def came(stream: bytes) -> dict:
+    """What a client keeps of a reply whose bytes were `stream`."""
+    from davibemanager.llm.tee_price import Carried
+
+    kept = Carried()
+    kept.update(stream)
+    return {"sent_at": SENT, "body_hash": "sha256:" + kept.hexdigest(), "carried": kept}
+
+
+def test_a_reply_whose_price_nano_gpt_took_out_is_verified_with_it_put_back():
+    """All it changes in a reply RedPill serves (DA Assistant, live, Dec 26 2026). Every honest one read
+    "check failed", and had its model attested again."""
+    client = receipt_client(stream=SIGNED_STREAM)
+    for altered in (True, False):                   # the hash is proof, whatever nano-gpt says of it
+        mark = client.check_reply("req_9", receipt_id="rcpt-1", altered=altered, **came(PRICE_TAKEN_OUT))
+        assert (mark, mark.receipt) == ("verified", True)
+    assert client.verify_reply("req_9", altered=True, **came(PRICE_TAKEN_OUT)) is True
+    # signed by another key, or with a receipt that doesn't hold, it is no better for it
+    for broken in ({"signer": KEY + 1}, {"upstream": "failed"}):
+        other = receipt_client(stream=SIGNED_STREAM, **broken)
+        assert other.check_reply("req_9", altered=True, **came(PRICE_TAKEN_OUT)) == "failed"
+
+
+def test_a_reply_changed_in_any_other_way_fails_whatever_nano_gpt_says():
+    client = receipt_client(stream=SIGNED_STREAM)
+    for changed in (PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"'), PRICE_TAKEN_OUT + b"\n",
+                    PRICE_TAKEN_OUT.replace(b'"total_tokens":57', b'"total_tokens":58')):
+        assert changed != PRICE_TAKEN_OUT
+        for altered in (True, False):
+            assert client.check_reply("req_9", altered=altered, **came(changed)) == "failed"
+
+
+def test_a_reply_that_cant_be_told_from_a_changed_one_is_unchecked_never_signed():
+    """nano-gpt could have any change read "signed, text not compared", by owning up to one and making
+    the prices take too long, or by ending the reply early (SealedLore's review, Dec 29 2026)."""
+    from davibemanager.llm.tee_price import AFTER_USAGE_MOST_BYTES
+
+    client = receipt_client(stream=SIGNED_STREAM)
+    endless = came(PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"') + b": " + b"x" * AFTER_USAGE_MOST_BYTES)
+    with pytest.raises(ProviderError, match="couldn't be told"):
+        client.check_reply("req_9", altered=True, **endless)
+    with pytest.raises(ProviderError, match="couldn't be told"):
+        client.check_reply("req_9", altered=True, sent_at=SENT, body_hash=streamed(b"other"))
+    with pytest.raises(ProviderError, match="didn't arrive whole"):
+        client.check_reply("req_9", altered=True, sent_at=SENT)
+    # not owned up to, it is a changed reply
+    assert client.check_reply("req_9", **endless) == "failed"
+    # and a receipt that doesn't hold fails either, all the same
+    other = receipt_client(stream=SIGNED_STREAM, upstream="failed")
+    assert other.check_reply("req_9", altered=True, **endless) == "failed"
+    assert other.check_reply("req_9", sent_at=SENT) == "failed"
 
 
 def test_the_receipt_keys_are_named_short_whether_a_keyset_comes_or_not():
@@ -1566,7 +1633,7 @@ def test_a_chutes_model_with_the_gateway_checks_the_replies_redpill_answers(inst
 
 # --- every TEE reply through the gateway, checked once it has gone on ------------------------------
 
-def _stream_of(stream: bytes, receipt: str | None = "rcpt-1", route: str | None = None):
+def _stream_of(stream: bytes, receipt: str | None = "rcpt-1", route: str | None = None, altered: str | None = None):
     """NanoGPT's chat completions endpoint, streaming `stream` as it is, naming its receipt (and a route)."""
     from davibemanager.llm.client import LLMClient
 
@@ -1576,7 +1643,8 @@ def _stream_of(stream: bytes, receipt: str | None = "rcpt-1", route: str | None 
         asked.append(json.loads(request.content))
         return httpx.Response(200, content=stream, headers={
             "content-type": "text/event-stream", **({"X-Receipt-Id": receipt} if receipt else {}),
-            **({"X-TEE-Verification-Route": route} if route else {})})
+            **({"X-TEE-Verification-Route": route} if route else {}),
+            **({"X-NanoGPT-TEE-Response": altered} if altered else {})})
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return (lambda prov, model="": LLMClient(prov.base_url, "k", http)), asked
 
@@ -1638,6 +1706,21 @@ async def test_a_tee_reply_is_checked_to_its_exact_bytes_once_it_has_gone_on(tmp
     assert lookups and "rcpt-1" in lookups[-1]                     # by the receipt its stream named
     assert ("tee_reply_checked", {"model": "TEE/glm-5.3-flash", "tee": "verified", "receipt": True}) in logged
     assert not [d for kind, d in told if kind == "toast" and d.get("level") == "error"]
+
+
+async def test_a_reply_whose_price_nanogpt_took_out_is_verified_and_one_changed_otherwise_fails(tmp_path):
+    """As NanoGPT passes on every reply RedPill serves since Dec 2026: what RedPill charged, taken out of its
+    usage after it was signed, and a header saying so. Each read "failed" and had its model attested again
+    before the next request (DA Assistant's fix, Dec 26 2026)."""
+    for number, (stream, found) in enumerate([(PRICE_TAKEN_OUT, "verified"),
+                                              (PRICE_TAKEN_OUT.replace(b'"ok"', b'"no"'), "failed")]):
+        seen, told, logged = [], [], []
+        models, prov = _tee_models(seen, told, logged, stream=SIGNED_STREAM)
+        factory, asked = _stream_of(stream, altered="sanitized")
+        said, log = await _ask_through_gateway(tmp_path / str(number), models, prov, factory, times=2)
+        assert [e["tee"] for e in log if e["kind"] == "tee_reply"] == [found, found]
+        assert len(attested(seen)) == (1 if found == "verified" else 2)
+        assert bool([d for kind, d in told if kind == "toast" and d.get("level") == "error"]) is (found == "failed")
 
 
 async def test_a_model_attested_through_the_gateway_alone_is_said_in_part_and_its_replies_checked(tmp_path):

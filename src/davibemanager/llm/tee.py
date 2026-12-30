@@ -62,8 +62,10 @@ it), or, where nano-gpt has no gateway report for a model, that the
 receipt's key is in the quote (`RECEIPT_KEYS_LOOSE`). Nor is the call
 end-to-end private: plaintext passes nano-gpt's gateway. For that, a
 `private/` model (llm/private_mode.py). Every request to a TEE model is
-streamed (llm/client.py, engine.py), so nano-gpt's exact mode for whole
-replies (`X-NanoGPT-TEE-Response`) isn't needed.
+streamed (llm/client.py, engine.py). Since Dec 2026 nano-gpt takes the price
+RedPill charged out of every reply, streams too, after the gateway signed it,
+and says so in a header (`X-NanoGPT-TEE-Response: sanitized`; asking for
+`exact` changes nothing for a stream): `check` puts it back (llm/tee_price.py).
 """
 
 from __future__ import annotations
@@ -87,7 +89,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from .. import netpolicy as netguard
-from . import dcap, nras
+from . import dcap, nras, tee_price
 from .ethsig import keccak256, recover_personal
 from .private_mode import relay_said
 from .secure_http import ProviderError, loads, make_client
@@ -117,7 +119,7 @@ RECEIPT_RETRY_SECONDS = 2.0
 RECEIPT_CLOCK_SKEW_SECONDS = 5 * 60
 # Models whose streams nano-gpt rebuilds from the upstream's, so their bytes
 # never match the receipt's hash (nano-gpt, Nov 2026).
-REBUILT_STREAMS = frozenset({"TEE/gemma-4-31b-it"})
+REBUILT_STREAMS = frozenset({"tee/gemma-4-31b-it"})
 # Named in the attestation's shortfalls: the quote binds the key that signs
 # each reply's record, not the receipt keys around it (where nano-gpt has no
 # gateway report for the model, `_attest_gateway`).
@@ -1503,11 +1505,13 @@ class TeeClient:
         body_hash: str | None = None,
         route: str | None = None,
         sent_at: float | None = None,
+        altered: bool = False,
+        carried: tee_price.Carried | None = None,
     ) -> bool:
         """`check_reply` as a yes or no: anything but "failed" is a yes."""
         return (
             self.check_reply(response_id, receipt_id=receipt_id, body_hash=body_hash, route=route,
-                             sent_at=sent_at)
+                             sent_at=sent_at, altered=altered, carried=carried)
             != "failed"
         )
 
@@ -1519,11 +1523,13 @@ class TeeClient:
         body_hash: str | None = None,
         route: str | None = None,
         sent_at: float | None = None,
+        altered: bool = False,
+        carried: tee_price.Carried | None = None,
     ) -> Mark:
         """`check`'s mark alone, nothing more looked up: the word, which says too whether the
         reply's receipt was read and held (`Mark.receipt`)."""
         found = self.check(response_id, receipt_id=receipt_id, body_hash=body_hash, route=route,
-                           sent_at=sent_at)
+                           sent_at=sent_at, altered=altered, carried=carried)
         return Mark(found.mark, found.receipt)
 
     def check(
@@ -1534,15 +1540,18 @@ class TeeClient:
         body_hash: str | None = None,
         route: str | None = None,
         sent_at: float | None = None,
+        altered: bool = False,
+        carried: tee_price.Carried | None = None,
         name_upstream: bool = False,
     ) -> ReplyCheck:
         """Was this reply the attested enclave's, as received? "verified":
-        signed by a key the quote binds (`signers`), for these exact bytes, its
-        receipt (where read) holding; "signed": signed by it, the bytes not
-        comparable (a stream nano-gpt rebuilds, or none); "failed". Raises
-        ProviderError when the check couldn't be made (the reply is then
-        "unchecked"), or when the provider signs no such reply (`signs`: the
-        reply is "unsigned").
+        signed by a key the quote binds (`signers`), for these exact bytes (or
+        these with the price nano-gpt took out of them put back), its receipt
+        (where read) holding; "signed": signed by it, the bytes of a kind that
+        can't be compared (a model whose replies nano-gpt rebuilds); "failed".
+        Raises ProviderError when the check couldn't be made, any part of it
+        (the reply is then "unchecked"), or when the provider signs no such
+        reply (`signs`: the reply is "unsigned").
 
         nano-gpt's record for a reply (Nov 2026: RedPill's signed receipts,
         looked up by the receipt id its headers name, or the reply's id):
@@ -1552,7 +1561,17 @@ class TeeClient:
           key of the keyset the gateway's quote binds (`_attest_gateway`);
         - the response's hash is the hash of the exact bytes a stream carried
           (`body_hash`, llm/client.py), except where nano-gpt rebuilds a model's
-          stream (`REBUILT_STREAMS`) or a reply wasn't streamed;
+          stream (`REBUILT_STREAMS`). Where they differ, the price nano-gpt has
+          taken out of every reply since Dec 2026 is looked for and put back in
+          the bytes themselves (`carried`, llm/tee_price.py): one that makes them
+          those signed proves that nothing else was changed, whatever nano-gpt
+          says of it. Where none does, the reply is "failed". Where neither can
+          be said (not every price could be tried and nano-gpt says it changed
+          the reply, `altered`; or it didn't arrive whole, or wasn't streamed:
+          no `body_hash`) this raises: the reply is "unchecked", and never
+          "signed", or nano-gpt could have any change read so by owning up to
+          one and making the prices take too long, or by ending the reply early
+          (SealedLore's review, Dec 29 2026);
         - the receipt, signed (Ed25519) by a key of the attested keyset
           (`_take_keyset`), naming the same two hashes, and that its upstream
           was verified, as nano-gpt now requires, served after `sent_at` (when the
@@ -1578,7 +1597,8 @@ class TeeClient:
         keys and held (`ReplyCheck.receipt`): the mark's tooltip says so, since
         a model attested itself is verified without one."""
         with self._in_use():
-            return self._check(response_id, receipt_id, body_hash, route, sent_at, name_upstream)
+            return self._check(response_id, receipt_id, body_hash, route, sent_at, altered, carried,
+                               name_upstream)
 
     def _check(
         self,
@@ -1587,6 +1607,8 @@ class TeeClient:
         body_hash: str | None,
         route: str | None,
         sent_at: float | None,
+        altered: bool,
+        carried: tee_price.Carried | None,
         name_upstream: bool,
     ) -> ReplyCheck:
         """`check`, with the http client held open (`_in_use`)."""
@@ -1606,9 +1628,17 @@ class TeeClient:
         if signer.lower() not in self.signers:
             return ReplyCheck("failed")
         request_hash, _colon, response_hash = text.partition(":")
-        compared = bool(body_hash) and self.model not in REBUILT_STREAMS
-        if compared and f"sha256:{response_hash.lower()}" != body_hash:
-            return ReplyCheck("failed")
+        # However the model is written, as is_tee reads it.
+        rebuilt = self.model.strip().lower() in REBUILT_STREAMS
+        # What kept its text from being compared, though it could have been.
+        untold = "" if body_hash or rebuilt else "the reply didn't arrive whole, so its text couldn't be compared"
+        if body_hash and not rebuilt and f"sha256:{response_hash.lower()}" != body_hash:
+            price = tee_price.restored(carried, response_hash)
+            if price == tee_price.MORE or (price == tee_price.UNTOLD and not altered):
+                return ReplyCheck("failed")
+            if price == tee_price.UNTOLD:
+                untold = ("the reply isn't as it was signed, and whether more than the price nano-gpt takes "
+                          "out was changed couldn't be told")
         receipt = body.get("receipt")
         checked = isinstance(receipt, dict) and self.keyset is not None
         if checked and not self._receipt_holds(receipt, request_hash, response_hash, sent_at):
@@ -1621,7 +1651,9 @@ class TeeClient:
             raise ProviderError(
                 "the reply came with no receipt to say the model's enclave answered"
             )
-        mark = "verified" if compared else "signed"
+        if untold:
+            raise ProviderError(untold)
+        mark = "signed" if rebuilt else "verified"
         if not name_upstream:
             return ReplyCheck(mark, receipt=checked)
         if not checked:

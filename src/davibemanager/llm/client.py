@@ -17,6 +17,7 @@ from openai import APIError, APIStatusError, AsyncOpenAI, DefaultAsyncHttpxClien
 from openai.types.chat import ChatCompletionChunk
 
 from ..netpolicy import check_key, check_url, is_local_host, shown
+from . import tee_price
 from .errors import shown_error
 from .secure_http import (ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, ProviderError, encoded, loads,
                           local_http_options, too_much, without_fingerprints)
@@ -149,6 +150,10 @@ class TurnResult:
     # when the request went (time.time(), just before it was sent): a TEE reply's receipt must have been
     # served after it, or it was another request's handed back (tee.check_reply; SealedLore's 1a61096)
     sent_at: float | None = None
+    # whether nano-gpt said it changed the reply after the gateway signed it, and the bytes that came, for the
+    # price it takes out of one to be put back in (tee_price.py): kept until the reply is checked, in no log
+    tee_altered: bool = False
+    carried: tee_price.Carried | None = field(default=None, repr=False, compare=False)
 
 
 def only_what_it_was_given(sdk_client) -> None:
@@ -260,7 +265,8 @@ class LLMClient:
         """The stream as the SDK would read it (its chunks, an error chunk raised as its APIError),
         but by this client: so that, with `exact`, every byte it carries is hashed, the "[DONE]" and
         anything after it too, the hash the signed record names being of the exact bytes the stream
-        carried (SealedLore's openai_compat._lines, Nov 2026); and so that an answer with not one SSE
+        carried (SealedLore's openai_compat._lines, Nov 2026), and kept, for the price nano-gpt takes out of a
+        TEE reply to be put back in (tee_price.py); and so that an answer with not one SSE
         data line in it is told for what it is. The SDK read that as a stream with nothing in it, so a
         web page answering 200 where the API was expected, or an empty body, ended the assistant's
         turn with an empty reply and no reason (SealedLore's e947938). A body with data lines is read
@@ -268,13 +274,15 @@ class LLMClient:
         endpoint sent. A stream that ends with neither a finish reason nor "[DONE]" was cut off
         (`_cut_off`): what arrived is no reply. Stopped or cancelled, the connection is dropped, so the
         provider stops generating."""
-        digest = hashlib.sha256()
+        digest = tee_price.Carried() if exact else hashlib.sha256()
         acc.result.sent_at = time.time()
         async with self._client.chat.completions.with_streaming_response.create(**kwargs) as response:
             if exact:
                 headers = response.headers
                 acc.result.receipt_id = headers.get("x-receipt-id") or headers.get("x-tee-signature-id")
                 acc.result.tee_route = headers.get("x-tee-verification-route")
+                altered = headers.get("x-nanogpt-tee-response") or ""
+                acc.result.tee_altered = altered.strip().lower() == "sanitized"
             yield "open", None                 # the provider took it, and its reply has begun
             done = seen = False
             async for line in read_lines(response.iter_bytes(), digest, response.http_request.url):
@@ -307,6 +315,7 @@ class LLMClient:
                 raise _cut_off(response)
         if exact:
             acc.result.body_hash = "sha256:" + digest.hexdigest()
+            acc.result.carried = digest
 
     async def complete(self, model: str, messages: list[dict], params: dict | None = None, *,
                        exact: bool = False) -> str:

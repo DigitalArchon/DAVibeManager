@@ -471,12 +471,19 @@ the app's own requests' as well as the assistant's, and **☰ → Sandbox activi
 - **TEE signed, text not compared**: signed by the attested key, but NanoGPT rebuilds this model's
   replies, so the text can't be compared with the record.
 - **TEE ⚠ reply not verified**: no record of the reply could be read (Chutes keeps none, or the
-  check couldn't be made), so nothing shows it came from the attested enclave. A model attested
+  check couldn't be made), or NanoGPT said it changed the reply and whether that was only the price
+  (below) couldn't be told, so nothing shows it came from the attested enclave. A model attested
   through the gateway alone has its own enclave only as the gateway's word, so a reply of it with no
   receipt that holds is marked so too.
 - **TEE ⚠ check failed**: the reply doesn't match its record, or its receipt doesn't hold (another
   key, another reply, one served before this request was sent). The app says so, and attests the
   model again before anything more is sent to it.
+
+Since December 2026 NanoGPT takes one thing out of each reply of a model RedPill serves, after it was
+signed: the price RedPill charged. The app works that price out on this computer, asking nobody, and
+puts it back in the bytes that came before comparing them. A price that gives them the signed hash
+proves that nothing else was changed, since the hash covers every byte; where none does, the check
+fails.
 
 Hovering over a mark says what it means, what in it is the gateway's word, whether the reply's receipt
 was read (a model attested by its own key is verified by that key's signature, with a receipt or

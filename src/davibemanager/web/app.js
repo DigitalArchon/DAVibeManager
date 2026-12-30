@@ -2106,10 +2106,10 @@ const TEE_MARKS = {
 const TEE_CLEAR = " What was sent passed NanoGPT's servers in the clear: a private model is end-to-end encrypted instead.";
 const TEE_TIPS = {
   checking: "This reply is being checked against the record its attested enclave signed.",
-  verified: "TEE verified: the attested enclave's key signed this reply's record, and the record is for the exact text that came back. For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by this app. No measurement of the software is compared either." + TEE_CLEAR,
+  verified: "TEE verified: the attested enclave's key signed this reply's record, and the record is for the exact text that came back (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first). For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by this app. No measurement of the software is compared either." + TEE_CLEAR,
   signed: "TEE signed: the attested enclave's key signed this reply's record, but the text couldn't be compared with it (NanoGPT rebuilds this model's replies), so a change on the way here wouldn't show. As for a verified reply, the machine running the model is the gateway's word." + TEE_CLEAR,
   failed: "This reply doesn't match its record: not signed by the attested key, not the text that was signed, or its receipt doesn't hold (another key, another reply, one served before this request was sent, or a model that wasn't verified). The model is attested again before anything more is sent to it.",
-  unchecked: "Not verified: no signed record of this reply could be read (this model's provider keeps none, as Chutes doesn't, or the check couldn't be reached), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy." + TEE_CLEAR,
+  unchecked: "Not verified: no signed record of this reply could be read (this model's provider keeps none, as Chutes doesn't, or the check couldn't be reached), or the reply couldn't be compared with it (changed by NanoGPT in a way that couldn't be told from the price it takes out), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy." + TEE_CLEAR,
 };
 // What a row of Sandbox activity was: the assistant's own (a model request, a site reached, a search) or one
 // the app made for it (a picture described, a second opinion, a fetch refused)
@@ -2155,7 +2155,7 @@ function teeMark(e) {
 function teeTip(e) {
   if (!["verified", "signed"].includes(e.tee) || e.tee_receipt === true) return TEE_TIPS[e.tee];
   if (e.tee_receipt !== false) return `${TEE_TIPS[e.tee]} Whether a receipt was read for this reply wasn't kept with it (it was saved by an earlier version).`;
-  const compared = e.tee === "verified" ? "and the record is for the exact text that came back"
+  const compared = e.tee === "verified" ? "and the record is for the exact text that came back (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first)"
     : "but the reply's text can't be compared with it (NanoGPT rebuilds this model's replies), so a change on the way here wouldn't show";
   return `Checked against the attested signing key: that key signed this reply's record, ${compared}. No receipt was read `
     + "(none came with the record, or the attestation kept no receipt keys to read one by). So for a model RedPill serves, "

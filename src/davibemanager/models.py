@@ -950,7 +950,12 @@ class Models:
         async def check(reply) -> dict:
             # and when its request went: a receipt served before that is another request's, handed back
             record = {"receipt_id": getattr(reply, "receipt_id", None), "body_hash": getattr(reply, "body_hash", None),
-                      "route": getattr(reply, "tee_route", None), "sent_at": getattr(reply, "sent_at", None)}
+                      "route": getattr(reply, "tee_route", None), "sent_at": getattr(reply, "sent_at", None),
+                      # and the bytes that came, for the price nano-gpt takes out to be put back in (llm/tee_price.py):
+                      # the check's alone, gone with it
+                      "altered": getattr(reply, "tee_altered", False), "carried": getattr(reply, "carried", None)}
+            if record["carried"] is not None:
+                reply.carried = None
             # who ran its model too, where the user asked for it (Settings, off by default: it asks api.redpill.ai,
             # llm/tee.py served_by); never the mark's concern
             named = self.cfg.settings.tee_name_upstreams and callable(getattr(client, "check", None))

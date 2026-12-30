@@ -14,7 +14,7 @@ import pytest
 HERE = Path(__file__).resolve().parents[1] / "src" / "davibemanager" / "llm"
 CANONICAL = Path(__file__).resolve().parents[1].parent / "DAToolkit" / "src" / "datoolkit" / "llm"
 SHARED = ("tee.py", "private_mode.py", "dcap.py", "nras.py", "ethsig.py", "sdk_guard.py", "errors.py", "privacy.py",
-          "tinfoil_direct.py", "chutes_e2ee.py", "chutes_client.py", "tinfoil_v3.py")
+          "tinfoil_direct.py", "chutes_e2ee.py", "chutes_client.py", "tinfoil_v3.py", "tee_price.py")
 
 # each app's package, also as its environment variables name it (tinfoil_direct.FOLDER_VARIABLE)
 _NAMES = re.compile(r"(?i)datoolkit|davibemanager|daprivatecoder")
